@@ -1,0 +1,29 @@
+{
+  "name": "@sentry-playground/core",
+  "version": "0.1.0",
+  "description": "Core library for regex, JSONPath, and TypeScript conversion.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "jsonpath-plus": "^10.0.0",
+    "regexp-tree": "^0.1.6",
+    "json-schema-to-typescript": "^15.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0",
+    "vitest": "^1.6.0"
+  }
+}

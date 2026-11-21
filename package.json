@@ -1,0 +1,20 @@
+{
+  "name": "sentry-playground",
+  "private": true,
+  "version": "0.1.0",
+  "description": "A local-first, DoS-safe regex and JSON playground with live explanations, RFC 9535-aligned JSONPath, and TypeScript conversion.",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=packages/web",
+    "build": "npm run build --workspace=packages/core && npm run build --workspace=packages/web",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "npm run lint --workspaces --if-present"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0",
+    "vitest": "^1.6.0"
+  }
+}

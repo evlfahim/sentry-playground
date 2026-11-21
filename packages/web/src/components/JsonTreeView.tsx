@@ -127,6 +127,7 @@ export default function JsonTreeView({
 
 /**
  * Collect all paths in a JSON structure for full expansion.
+ * Uses the same path format as JsonTreeNode: ${path}.${key} for all entries.
  */
 function collectAllPaths(value: unknown, path: string = '$'): Set<string> {
   const paths = new Set<string>();
@@ -134,7 +135,7 @@ function collectAllPaths(value: unknown, path: string = '$'): Set<string> {
     paths.add(path);
     if (Array.isArray(value)) {
       value.forEach((item, index) => {
-        const childPath = `${path}[${index}]`;
+        const childPath = `${path}.${String(index)}`;
         const childPaths = collectAllPaths(item, childPath);
         childPaths.forEach(p => paths.add(p));
       });

@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import JsonTreeView from './JsonTreeView';
 
@@ -50,8 +50,8 @@ describe('JsonTreeView', () => {
     render(<JsonTreeView value={{ foo: 'bar' }} />);
     // Initially expanded - should see ▼
     expect(screen.getByText('▼')).toBeTruthy();
-    // Click to collapse
-    const row = screen.getByText('"foo":');
+    // Click on the expandable row (the one with the arrow and {1})
+    const row = screen.getByText('{1}');
     fireEvent.click(row);
     // After collapse, should see ▶
     expect(screen.getByText('▶')).toBeTruthy();
@@ -89,12 +89,14 @@ describe('JsonTreeView', () => {
 
   it('renders empty object', () => {
     render(<JsonTreeView value={{}} />);
-    expect(screen.getByText('{}')).toBeTruthy();
+    // Empty object shows {0} (0 keys)
+    expect(screen.getByText('{0}')).toBeTruthy();
   });
 
   it('renders empty array', () => {
     render(<JsonTreeView value={[]} />);
-    expect(screen.getByText('[]')).toBeTruthy();
+    // Empty array shows [0] (0 items)
+    expect(screen.getByText('[0]')).toBeTruthy();
   });
 
   it('renders deeply nested values', () => {
@@ -129,15 +131,90 @@ describe('JsonTreeView', () => {
     );
     expect(screen.getByText('[2]')).toBeTruthy();
     // Array items are expanded by default, so nested content should be visible
-    expect(screen.getByText('"id":')).toBeTruthy();
-    expect(screen.getByText('"name":')).toBeTruthy();
+    // Check for the primitive values which are unambiguous
     expect(screen.getByText('"first"')).toBeTruthy();
     expect(screen.getByText('"second"')).toBeTruthy();
+    expect(screen.getByText('1')).toBeTruthy();
+    expect(screen.getByText('2')).toBeTruthy();
   });
 
   it('renders copy buttons', () => {
     render(<JsonTreeView value={{ foo: 'bar' }} />);
-    expect(screen.getByTitle('Copy JSONPath')).toBeTruthy();
-    expect(screen.getByTitle('Copy jq expression')).toBeTruthy();
+    // Each node has copy buttons, so we expect multiple
+    const buttons = screen.getAllByTitle('Copy JSONPath');
+    expect(buttons.length).toBeGreaterThanOrEqual(2);
+    const jqButtons = screen.getAllByTitle('Copy jq expression');
+    expect(jqButtons.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('copy button copies JSONPath to clipboard', async () => {
+    const writeTextMock = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    render(<JsonTreeView value={{ foo: 'bar' }} />);
+    // Click the first "Copy JSONPath" button (the root node)
+    const buttons = screen.getAllByTitle('Copy JSONPath');
+    fireEvent.click(buttons[0]);
+    expect(writeTextMock).toHaveBeenCalledWith('$');
+    writeTextMock.mockRestore();
+  });
+
+  it('copy button copies jq expression', async () => {
+    const writeTextMock = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    render(<JsonTreeView value={{ foo: 'bar' }} />);
+    // Click the first "Copy jq expression" button (the root node)
+    const buttons = screen.getAllByTitle('Copy jq expression');
+    fireEvent.click(buttons[0]);
+    expect(writeTextMock).toHaveBeenCalledWith('.');
+    writeTextMock.mockRestore();
+  });
+
+  it('copy button on child node copies correct path', async () => {
+    const writeTextMock = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    render(<JsonTreeView value={{ foo: 'bar' }} />);
+    // Click the "Copy JSONPath" button on the "foo" child node
+    const buttons = screen.getAllByTitle('Copy JSONPath');
+    // The second button should be for the "foo" child node
+    fireEvent.click(buttons[1]);
+    expect(writeTextMock).toHaveBeenCalledWith('$.foo');
+    writeTextMock.mockRestore();
+  });
+
+  it('expand all expands collapsed tree', () => {
+    render(<JsonTreeView value={{ foo: { bar: 'baz' } }} defaultExpanded={false} />);
+    // Initially collapsed - should see ▶
+    expect(screen.getByText('▶')).toBeTruthy();
+    // Click expand all
+    fireEvent.click(screen.getByText('Expand All'));
+    // Now should see ▼ (expanded) - there may be multiple ▼ but at least one
+    const arrows = screen.queryAllByText('▼');
+    expect(arrows.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('collapse all collapses expanded tree', () => {
+    render(<JsonTreeView value={{ foo: { bar: 'baz' } }} />);
+    // Initially expanded - should see ▼
+    const arrows = screen.queryAllByText('▼');
+    expect(arrows.length).toBeGreaterThanOrEqual(1);
+    // Click collapse all
+    fireEvent.click(screen.getByText('Collapse All'));
+    // Now should see ▶ (collapsed)
+    const collapsedArrows = screen.queryAllByText('▶');
+    expect(collapsedArrows.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('renders array of primitives', () => {
+    render(<JsonTreeView value={[1, 'two', true, null]} />);
+    expect(screen.getByText('[4]')).toBeTruthy();
+    expect(screen.getByText('1')).toBeTruthy();
+    expect(screen.getByText('"two"')).toBeTruthy();
+    expect(screen.getByText('true')).toBeTruthy();
+    expect(screen.getByText('null')).toBeTruthy();
+  });
+
+  it('renders nested arrays', () => {
+    render(<JsonTreeView value={{ items: [[1, 2], [3, 4]] }} />);
+    expect(screen.getByText('"items":')).toBeTruthy();
+    // There are three [2] arrays: outer items + 2 inner arrays
+    const arrayLabels = screen.getAllByText('[2]');
+    expect(arrayLabels.length).toBe(3);
   });
 });

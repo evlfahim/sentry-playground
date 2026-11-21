@@ -28,7 +28,7 @@ Monorepo structure with `core` and `web` packages. `core` exports pure functions
 - [x] 2. Implement regex engine wrapper in `core` with step-limit safety, live match extraction, and error handling.
 - [x] 3. Integrate `regexp-tree` in `core` to analyze regex patterns and generate human-readable explanations.
 - [x] 4. Build JSON tree viewer in `web` with depth coloring, expand/collapse, and click-to-copy JSONPath/jq paths.
-- [ ] 5. Integrate `jsonpath-plus` in `core` with RFC 9535 configuration options and jq syntax support.
+- [x] 5. Integrate `jsonpath-plus` in `core` with RFC 9535 configuration options and jq syntax support.
 - [ ] 6. Add JSON-to-TypeScript conversion in `core` using `json-schema-to-typescript` with configurable output.
 - [ ] 7. Create Web Worker in `web` to offload regex and JSONPath execution, ensuring UI responsiveness.
 - [ ] 8. Develop UI components for filter/search modes, query history, example presets, and live result panels.

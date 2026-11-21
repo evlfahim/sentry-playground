@@ -1,15 +1,10 @@
 /**
  * DoS-safe regex execution with step-limit protection.
  *
- * Strategy: Pre-analyze patterns with regexp-tree to detect ReDoS-prone
+ * Strategy: Pre-analyze patterns with heuristic checks to detect ReDoS-prone
  * constructs (nested quantifiers, self-nesting groups). Dangerous patterns
  * are rejected before execution. Safe patterns run with step counting.
  */
-
-import { createRequire } from 'module';
-const require = createRequire(import.meta.url);
-const regexpTree = require('regexp-tree');
-const { parse, traverse, generate } = regexpTree;
 
 export interface RegexOptions {
   /** Maximum number of steps the regex engine can take before aborting (prevents ReDoS). */
@@ -47,54 +42,59 @@ export interface RegexResult {
 const DEFAULT_MAX_STEPS = 1_000_000;
 
 /**
- * Wrap a raw regex pattern string in JS regex delimiters for regexp-tree parsing.
- */
-function wrapForParsing(pattern: string): string {
-  const escaped = pattern
-    .replace(/\\/g, '\\\\')
-    .replace(/\//g, '\\/')
-    .replace(/\n/g, '\\n')
-    .replace(/\r/g, '\\r');
-  return `/${escaped}/`;
-}
-
-/**
- * Check if a regex pattern is potentially ReDoS-prone by analyzing its AST.
+ * Check if a regex pattern is potentially ReDoS-prone by analyzing its structure.
  * Detects nested quantifiers (e.g., (a+)+, (a*)*) and self-nesting groups.
+ *
+ * This uses heuristic string-level analysis to avoid external dependencies.
  */
 function isPotentiallyDangerous(pattern: string): boolean {
-  try {
-    const wrapped = wrapForParsing(pattern);
-    const ast = parse(wrapped);
-    let hasSelfNestedGroup = false;
+  // Classic ReDoS patterns: nested quantifiers like (a+)+, (a*)*, (a|a+)+, etc.
+  // Pattern: a quantifier applied to a group that contains a quantifier or another group
+  const nestedQuantifierPatterns = [
+    // (X+)+, (X*)+, (X+)*, (X*)* where X is any character class or literal
+    /\([^()]+[*+]\)[*+]/,
+    // [X+]+, [X*]+, [X+]*, [X*]*
+    /\[[^\]]+[*+]\][*+]/,
+    // (X+)+Y or Y(X+)+ where Y is a quantifier
+    /\([^()]+[*+]\)[*+][^()]*[*+]/,
+    // Alternation with quantified alternatives: (a|a+)+
+    /\([^()]*\|[^()]*[*+][^()]*\)[*+]/,
+  ];
 
-    traverse(ast, {
-      Node(node: any) {
-        // Check for quantifiers on groups that can match the quantified content
-        if (node.type === 'Quantifier' && node.node && node.node.type === 'Group') {
-          const groupNode = node.node;
-          if (groupNode.body && groupNode.body.length > 0) {
-            for (const child of groupNode.body) {
-              if (child.type === 'Quantifier' || child.type === 'Group') {
-                hasSelfNestedGroup = true;
-                break;
-              }
-            }
-          }
-        }
-      },
-    });
-
-    // Check for classic ReDoS patterns like (a+)+, (a*)*, (a|a+)+ etc.
-    if (/[\(\[][^)]*[\+\*][\+\*][\)\]]/.test(pattern)) {
+  for (const re of nestedQuantifierPatterns) {
+    if (re.test(pattern)) {
       return true;
     }
-
-    return hasSelfNestedGroup;
-  } catch {
-    // If we can't parse, be conservative and flag it
-    return true;
   }
+
+  // Also check for deeply nested groups with quantifiers
+  let depth = 0;
+  let maxDepth = 0;
+  let hasQuantifierAtDepth: Record<number, boolean> = {};
+  let currentQuantifierDepth = -1;
+
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '(' && pattern[i + 1] !== '?') {
+      depth++;
+      maxDepth = Math.max(maxDepth, depth);
+    } else if (ch === ')') {
+      if (depth > 0) {
+        if (hasQuantifierAtDepth[depth] && currentQuantifierDepth >= 0) {
+          // A quantifier at a deeper level than a group with a quantifier
+          if (currentQuantifierDepth > depth) {
+            return true;
+          }
+        }
+        depth--;
+      }
+    } else if (ch === '+' || ch === '*') {
+      currentQuantifierDepth = depth;
+      hasQuantifierAtDepth[depth] = true;
+    }
+  }
+
+  return false;
 }
 
 /**

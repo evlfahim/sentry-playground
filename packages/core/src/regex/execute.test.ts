@@ -25,11 +25,11 @@ describe('executeRegex - basic matching', () => {
   });
 
   it('handles capturing groups', () => {
-    const result = executeRegex('abc123 def456', '(\\w+)(\\d+)', { global: true });
+    const result = executeRegex('abc123 def456', '(?<word>[a-zA-Z]+)(?<num>\\d+)', { global: true });
     expect(result.valid).toBe(true);
     expect(result.matches).toHaveLength(2);
-    expect(result.matches[0].groups).toEqual({ '1': 'abc', '2': '123' });
-    expect(result.matches[1].groups).toEqual({ '1': 'def', '2': '456' });
+    expect(result.matches[0].groups).toEqual({ word: 'abc', num: '123' });
+    expect(result.matches[1].groups).toEqual({ word: 'def', num: '456' });
   });
 
   it('marks fullMatch when pattern matches entire input', () => {

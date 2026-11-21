@@ -42,11 +42,11 @@ export function queryJSONPath(
 
   try {
     const jsonPathOpts = {
-      json,
+      json: json as null | boolean | number | string | object | Array<any>,
       path,
-      resultType: resultType === 'all' ? 'all' : 'value',
+      autostart: true as const,
+      resultType: resultType as 'value' | 'all',
       wrap: wrap || resultType === 'all',
-      usePathResults,
     };
 
     const results = JSONPath(jsonPathOpts);

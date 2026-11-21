@@ -77,131 +77,115 @@ function explainAST(ast: any, originalPattern: string): RegexExplanation {
   const components: RegexComponent[] = [];
 
   traverse(ast, {
-    Node(node: any) {
-      switch (node.type) {
-        case 'Anchor':
-          components.push({
-            fragment: node.kind === 'start' ? '^' : '$',
-            meaning: node.kind === 'start'
-              ? 'Start of string/line anchor'
-              : 'End of string/line anchor',
-          });
-          break;
-
-        case 'Dot':
-          components.push({
-            fragment: '.',
-            meaning: 'Any character (except newline)',
-          });
-          break;
-
-        case 'CharacterClass': {
-          let charClass = '';
-          if (node.negated) charClass += '^';
-          for (const child of node.children || []) {
-            if (child.type === 'Range') {
-              charClass += `${child.min.value}-${child.max.value}`;
-            } else if (child.type === 'Character') {
-              charClass += child.value;
-            }
-          }
-          const bracket = `[${charClass}]`;
-          const meaning = node.negated
-            ? `Any character NOT in: ${charClass}`
-            : `Any character in: ${charClass}`;
-          components.push({ fragment: bracket, meaning });
-          break;
-        }
-
-        case 'CharacterSet': {
-          const meaningMap: Record<string, string> = {
-            'd': 'Any digit (0-9)',
-            'D': 'Any non-digit',
-            'w': 'Any word character (a-z, A-Z, 0-9, _)',
-            'W': 'Any non-word character',
-            's': 'Any whitespace character',
-            'S': 'Any non-whitespace character',
-          };
-          const fragment = `\\${node.value}`;
-          components.push({
-            fragment,
-            meaning: meaningMap[node.value] || `Character set: ${node.value}`,
-          });
-          break;
-        }
-
-        case 'Quantifier': {
-          let quantStr = '';
-          if (node.min !== undefined && node.max !== undefined) {
-            quantStr = `{${node.min}${node.max !== node.min ? `,${node.max}` : ''}}`;
-          } else if (node.min !== undefined) {
-            quantStr = `{${node.min},}`;
-          } else {
-            quantStr = '*';
-          }
-          const greedy = !node.lazy;
-          const meaning = `${quantStr}${greedy ? ' (greedy)' : ' (lazy)'} - repeat the preceding element`;
-          components.push({ fragment: quantStr, meaning });
-          break;
-        }
-
-        case 'Group': {
-          const kind = node.capturing ? 'Capturing group' : 'Non-capturing group';
-          components.push({
-            fragment: '(...)',
-            meaning: kind,
-          });
-          break;
-        }
-
-        case 'Alternative':
-          components.push({
-            fragment: '|',
-            meaning: 'Alternative (OR) - match either side',
-          });
-          break;
-
-        case 'Literal':
-          components.push({
-            fragment: node.value,
-            meaning: `Literal character: "${node.value}"`,
-          });
-          break;
-
-        case 'Escape':
-          components.push({
-            fragment: `\\${node.value}`,
-            meaning: `Escaped character: ${node.value}`,
-          });
-          break;
-
-        case 'Lookahead':
-          components.push({
-            fragment: node.negative ? '(?!...)' : '(?=...)',
-            meaning: node.negative ? 'Negative lookahead' : 'Positive lookahead',
-          });
-          break;
-
-        case 'Lookbehind':
-          components.push({
-            fragment: node.negative ? '(?<!...)' : '(?<=...)',
-            meaning: node.negative ? 'Negative lookbehind' : 'Positive lookbehind',
-          });
-          break;
-
-        case 'Assertion':
-          components.push({
-            fragment: node.kind,
-            meaning: `Assertion: ${node.kind}`,
-          });
-          break;
-
-        default:
-          components.push({
-            fragment: `[${node.type}]`,
-            meaning: `Regex component: ${node.type}`,
-          });
+    Char(path: any) {
+      const node = path.node;
+      if (node.kind === 'simple') {
+        components.push({
+          fragment: node.value,
+          meaning: `Literal character: "${node.value}"`,
+        });
+      } else {
+        const meaningMap: Record<string, string> = {
+          meta: 'Meta character (e.g. \\d, \\w, \\s)',
+          control: 'Control character',
+          hex: 'Hexadecimal character',
+          decimal: 'Decimal character',
+          oct: 'Octal character',
+          unicode: 'Unicode character',
+        };
+        components.push({
+          fragment: `\\${node.value}`,
+          meaning: meaningMap[node.kind] || `Character: ${node.value}`,
+        });
       }
+    },
+
+    Repetition(path: any) {
+      const node = path.node;
+      let quantStr = '';
+      if (node.min !== undefined && node.max !== undefined) {
+        quantStr = `{${node.min}${node.max !== node.min ? `,${node.max}` : ''}}`;
+      } else if (node.min !== undefined) {
+        quantStr = `{${node.min},}`;
+      } else {
+        quantStr = '*';
+      }
+      const greedy = !node.lazy;
+      const meaning = `${quantStr}${greedy ? ' (greedy)' : ' (lazy)'} - repeat the preceding element`;
+      components.push({ fragment: quantStr, meaning });
+    },
+
+    Group(path: any) {
+      const node = path.node;
+      const kind = node.capturing ? 'Capturing group' : 'Non-capturing group';
+      components.push({
+        fragment: '(...)',
+        meaning: kind,
+      });
+    },
+
+    Disjunction(_path: any) {
+      components.push({
+        fragment: '|',
+        meaning: 'Alternative (OR) - match either side',
+      });
+    },
+
+    CharacterClass(path: any) {
+      const node = path.node;
+      let charClass = '';
+      if (node.negative) charClass += '^';
+      for (const child of node.expressions || []) {
+        if (child.type === 'ClassRange') {
+          charClass += `${child.from.value}-${child.to.value}`;
+        } else if (child.type === 'Char') {
+          charClass += child.value;
+        }
+      }
+      const bracket = `[${charClass}]`;
+      const meaning = node.negative
+        ? `Any character NOT in: ${charClass}`
+        : `Any character in: ${charClass}`;
+      components.push({ fragment: bracket, meaning });
+    },
+
+    Assertion(path: any) {
+      const node = path.node;
+      if (node.kind === 'start') {
+        components.push({
+          fragment: '^',
+          meaning: 'Start of string/line anchor',
+        });
+      } else if (node.kind === 'end') {
+        components.push({
+          fragment: '$',
+          meaning: 'End of string/line anchor',
+        });
+      }
+    },
+
+    Lookahead(path: any) {
+      const node = path.node;
+      components.push({
+        fragment: node.negative ? '(?!...)' : '(?=...)',
+        meaning: node.negative ? 'Negative lookahead' : 'Positive lookahead',
+      });
+    },
+
+    Lookbehind(path: any) {
+      const node = path.node;
+      components.push({
+        fragment: node.negative ? '(?<!...)' : '(?<=...)',
+        meaning: node.negative ? 'Negative lookbehind' : 'Positive lookbehind',
+      });
+    },
+
+    Backreference(path: any) {
+      const node = path.node;
+      components.push({
+        fragment: `\\${node.number}`,
+        meaning: `Backreference to capture group ${node.number}`,
+      });
     },
   });
 
@@ -257,6 +241,6 @@ function simplifyPattern(ast: any): string {
   try {
     return generate(ast);
   } catch {
-    return undefined;
+    return '';
   }
 }

@@ -20,6 +20,7 @@ export {
 
 export {
   queryJSONPath,
+  queryWithJq,
   type JSONPathQueryResult,
   type JSONPathOptions,
 } from './jsonpath/query.js';

@@ -30,7 +30,7 @@ Monorepo structure with `core` and `web` packages. `core` exports pure functions
 - [x] 4. Build JSON tree viewer in `web` with depth coloring, expand/collapse, and click-to-copy JSONPath/jq paths.
 - [x] 5. Integrate `jsonpath-plus` in `core` with RFC 9535 configuration options and jq syntax support.
 - [x] 6. Add JSON-to-TypeScript conversion in `core` using `json-schema-to-typescript` with configurable output.
-- [ ] 7. Create Web Worker in `web` to offload regex and JSONPath execution, ensuring UI responsiveness.
+- [x] 7. Create Web Worker in `web` to offload regex and JSONPath execution, ensuring UI responsiveness.
 - [ ] 8. Develop UI components for filter/search modes, query history, example presets, and live result panels.
 - [ ] 9. Refactor `core` exports to expose only pure functions; remove all UI dependencies from `core` package.
 - [ ] 10. Scaffold VS Code extension project; define `package.json` with activation events, commands, and webview configuration.

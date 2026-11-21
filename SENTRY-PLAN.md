@@ -26,7 +26,7 @@ Monorepo structure with `core` and `web` packages. `core` exports pure functions
 ## Steps
 - [x] 1. Initialize monorepo with `core` and `web` packages; configure TypeScript, Vite, and Vitest; add initial tests for regex safety and JSON parsing.
 - [x] 2. Implement regex engine wrapper in `core` with step-limit safety, live match extraction, and error handling.
-- [ ] 3. Integrate `regexp-tree` in `core` to analyze regex patterns and generate human-readable explanations.
+- [x] 3. Integrate `regexp-tree` in `core` to analyze regex patterns and generate human-readable explanations.
 - [ ] 4. Build JSON tree viewer in `web` with depth coloring, expand/collapse, and click-to-copy JSONPath/jq paths.
 - [ ] 5. Integrate `jsonpath-plus` in `core` with RFC 9535 configuration options and jq syntax support.
 - [ ] 6. Add JSON-to-TypeScript conversion in `core` using `json-schema-to-typescript` with configurable output.

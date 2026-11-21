@@ -105,6 +105,26 @@ describe('analyzeRegex - valid patterns', () => {
     }
   });
 
+  it('explains named backreferences and lookbehinds', () => {
+    expect(meanings('(?<q>[\'"]).*?\\k<q>')).toContain('Backreference to group named "q" (#1)');
+    expect(meanings('(?<=\\$)\\d+')[0]).toBe('Positive lookbehind: what precedes must match');
+    expect(meanings('(?<!x)y')[0]).toBe('Negative lookbehind: what precedes must NOT match');
+  });
+
+  it('describes open-ended ranges and escaped code points', () => {
+    expect(meanings('a{2,}')[1]).toContain('at least 2 times');
+    expect(meanings('\\u0041')).toEqual(['Character "A" (U+0041)']);
+    expect(meanings('\\cJ')).toEqual(['Control character Ctrl+J (U+000A)']);
+  });
+
+  it('maps unescaped slashes back to the original pattern', () => {
+    const result = analyzeRegex('[/]a/b');
+    expect(result.explanation!.components).toEqual([
+      { fragment: '[/]', meaning: 'Any character in the set: /' },
+      { fragment: 'a/b', meaning: 'Literal text "a/b"' },
+    ]);
+  });
+
   it('reports the engine-normalized source and flags', () => {
     const result = analyzeRegex('a/b', 'gi');
     expect(result.source).toBe('a\\/b');

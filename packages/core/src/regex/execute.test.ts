@@ -84,6 +84,29 @@ describe('executeRegex - edge cases', () => {
     expect(result.matches).toHaveLength(0);
   });
 
+  it('rejects other nested-quantifier shapes', () => {
+    for (const pattern of ['(\\w+)*', '(a*)*', '(?:a+)+', '([a-z]+)+$']) {
+      const result = executeRegex('aaaa', pattern, { global: true });
+      expect(result.error, pattern).toContain('ReDoS');
+      expect(result.matches, pattern).toHaveLength(0);
+    }
+  });
+
+  it('does not reject a quantified group without inner quantifiers', () => {
+    const result = executeRegex('abcabc', '(abc)+', { global: true });
+    expect(result.error).toBeUndefined();
+    expect(result.matches).toHaveLength(1);
+    expect(result.fullMatch).toBe(true);
+  });
+
+  it('stops and reports once the step budget is exhausted', () => {
+    const result = executeRegex('aaaaaaaaaa', 'a', { global: true, maxSteps: 5 });
+    expect(result.valid).toBe(true);
+    expect(result.error).toContain('step limit');
+    expect(result.matches).toHaveLength(2);
+    expect(result.stepsTaken).toBeGreaterThan(5);
+  });
+
   it('handles normal patterns with step limit', () => {
     const result = executeRegex('hello world', 'hello', {
       global: true,

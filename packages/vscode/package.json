@@ -25,7 +25,14 @@
     "onCommand:sentry-playground.jsonpath",
     "onCommand:sentry-playground.typescript",
     "onCommand:sentry-playground.explainRegex",
-    "onCommand:sentry-playground.convertToTypeScript"
+    "onCommand:sentry-playground.convertToTypeScript",
+    "onCommand:sentry-playground.bridge.executeRegex",
+    "onCommand:sentry-playground.bridge.analyzeRegex",
+    "onCommand:sentry-playground.bridge.queryJsonPath",
+    "onCommand:sentry-playground.bridge.queryJq",
+    "onCommand:sentry-playground.bridge.parseJson",
+    "onCommand:sentry-playground.bridge.stringifyJson",
+    "onCommand:sentry-playground.bridge.convertToTypeScript"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -132,12 +139,13 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "package": "tsc -p ./ && npm run bundle",
-    "bundle": "npx esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:@sentry-playground/core --format=cjs --platform=node",
+    "bundle": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:json-schema-to-typescript --format=cjs --platform=node --target=node18",
     "test": "npm run compile && npm run lint",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@sentry-playground/core": "*"
+    "@sentry-playground/core": "*",
+    "json-schema-to-typescript": "^15.0.0"
   },
   "devDependencies": {
     "@types/vscode": "^1.85.0",

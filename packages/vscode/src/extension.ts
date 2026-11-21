@@ -1,467 +1,266 @@
 import * as vscode from 'vscode';
-import * as core from '@sentry-playground/core';
+import {
+	BRIDGE_COMMANDS,
+	BRIDGE_REQUEST_TYPES,
+	formatRegexAnalysis,
+	handleBridgeRequest,
+	runBridgeCommand,
+	type BridgeRequestType,
+	type BridgeSettings,
+} from './bridge';
 
-let regexPanel: RegexPanel | undefined;
-let jsonPathPanel: JsonPathPanel | undefined;
-let tsPanel: TsPanel | undefined;
+const CONFIG_SECTION = 'sentryPlayground';
+
+let output: vscode.OutputChannel | undefined;
+const panels = new Map<string, PlaygroundPanel>();
+
+function getSettings(): BridgeSettings {
+	const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
+	return { regexMaxSteps: config.get<number>('regexMaxSteps', 1000000) };
+}
+
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** Returns the selected text in the active editor, or undefined (with an error shown). */
+function getSelectedText(): string | undefined {
+	const editor = vscode.window.activeTextEditor;
+	if (!editor) {
+		vscode.window.showErrorMessage('No active editor.');
+		return undefined;
+	}
+	if (editor.selection.isEmpty) {
+		vscode.window.showErrorMessage('No selection found.');
+		return undefined;
+	}
+	return editor.document.getText(editor.selection);
+}
 
 export function activate(context: vscode.ExtensionContext) {
-	// Register commands
-	const regexDisposable = vscode.commands.registerCommand(
-		'sentry-playground.regex',
-		() => {
-			if (!regexPanel) {
-				regexPanel = new RegexPanel(context.extensionUri);
-			}
-			regexPanel.show();
+	output = vscode.window.createOutputChannel('Sentry Playground');
+	context.subscriptions.push(output);
+
+	// ── Programmatic bridge commands ────────────────────────────────────────
+	// Each takes the request payload as its single argument and resolves to the
+	// `core` result, so other code in the extension host can call e.g.
+	//   await vscode.commands.executeCommand('sentry-playground.bridge.executeRegex', { input, pattern })
+	for (const type of BRIDGE_REQUEST_TYPES) {
+		context.subscriptions.push(
+			vscode.commands.registerCommand(BRIDGE_COMMANDS[type], (args: unknown) =>
+				runBridgeCommand(type, args, getSettings()),
+			),
+		);
+	}
+
+	// ── Playground panels ───────────────────────────────────────────────────
+	const openPanel = (spec: PanelSpec) => {
+		let panel = panels.get(spec.viewType);
+		if (!panel) {
+			panel = new PlaygroundPanel(context.extensionUri, spec, () => panels.delete(spec.viewType));
+			panels.set(spec.viewType, panel);
 		}
-	);
-
-	const jsonPathDisposable = vscode.commands.registerCommand(
-		'sentry-playground.jsonpath',
-		() => {
-			if (!jsonPathPanel) {
-				jsonPathPanel = new JsonPathPanel(context.extensionUri);
-			}
-			jsonPathPanel.show();
-		}
-	);
-
-	const tsDisposable = vscode.commands.registerCommand(
-		'sentry-playground.typescript',
-		() => {
-			if (!tsPanel) {
-				tsPanel = new TsPanel(context.extensionUri);
-			}
-			tsPanel.show();
-		}
-	);
-
-	const explainRegexDisposable = vscode.commands.registerCommand(
-		'sentry-playground.explainRegex',
-		async () => {
-			const editor = vscode.window.activeTextEditor;
-			if (!editor) {
-				vscode.window.showErrorMessage('No active editor.');
-				return;
-			}
-
-			const selection = editor.selection;
-			if (!selection || selection.isEmpty) {
-				vscode.window.showErrorMessage('No selection found.');
-				return;
-			}
-
-			const pattern = editor.document.getText(selection);
-			const maxSteps = vscode.workspace
-				.getConfiguration('sentryPlayground')
-				.get<number>('regexMaxSteps', 1000000);
-
-			try {
-				const analysis = core.analyzeRegex(pattern);
-				const explanation = analysis.explanation;
-				if (!explanation) {
-					vscode.window.showErrorMessage('No explanation available for this pattern.');
-					return;
-				}
-				const text = explanation.description + '\n\nComponents:\n' +
-					explanation.components.map(c => `  ${c.fragment}: ${c.meaning}`).join('\n');
-				await vscode.window.showInformationMessage(`Regex Explanation:\n\n${text}`);
-			} catch (error) {
-				vscode.window.showErrorMessage(
-					`Failed to analyze regex: ${error instanceof Error ? error.message : String(error)}`
-				);
-			}
-		}
-	);
-
-	const convertToTypeScriptDisposable = vscode.commands.registerCommand(
-		'sentry-playground.convertToTypeScript',
-		async () => {
-			const editor = vscode.window.activeTextEditor;
-			if (!editor) {
-				vscode.window.showErrorMessage('No active editor.');
-				return;
-			}
-
-			const selection = editor.selection;
-			if (!selection || selection.isEmpty) {
-				vscode.window.showErrorMessage('No selection found.');
-				return;
-			}
-
-			const jsonText = editor.document.getText(selection);
-			const parseResult = core.parseJSON(jsonText);
-
-			if (!parseResult.valid) {
-				vscode.window.showErrorMessage(`Invalid JSON: ${parseResult.error}`);
-				return;
-			}
-
-			try {
-				const result = await core.convertToTypeScript(parseResult.value);
-				if (!result.valid || !result.code) {
-					vscode.window.showErrorMessage(
-						`Failed to convert to TypeScript: ${result.error}`
-					);
-					return;
-				}
-				await vscode.env.clipboard.writeText(result.code);
-				vscode.window.showInformationMessage('TypeScript types copied to clipboard.');
-			} catch (error) {
-				vscode.window.showErrorMessage(
-					`Failed to convert to TypeScript: ${error instanceof Error ? error.message : String(error)}`
-				);
-			}
-		}
-	);
+		panel.show();
+	};
 
 	context.subscriptions.push(
-		regexDisposable,
-		jsonPathDisposable,
-		tsDisposable,
-		explainRegexDisposable,
-		convertToTypeScriptDisposable
+		vscode.commands.registerCommand('sentry-playground.regex', () => openPanel(REGEX_PANEL)),
+		vscode.commands.registerCommand('sentry-playground.jsonpath', () => openPanel(JSONPATH_PANEL)),
+		vscode.commands.registerCommand('sentry-playground.typescript', () => openPanel(TS_PANEL)),
+	);
+
+	// ── Editor selection commands ───────────────────────────────────────────
+	// These accept an optional argument (pattern / JSON text) so they can also
+	// be invoked programmatically, and resolve to the `core` result.
+	context.subscriptions.push(
+		vscode.commands.registerCommand(
+			'sentry-playground.explainRegex',
+			async (patternArg?: unknown) => {
+				const pattern = typeof patternArg === 'string' ? patternArg : getSelectedText();
+				if (pattern === undefined) {
+					return undefined;
+				}
+
+				try {
+					const analysis = await runBridgeCommand('regex-analyze', { pattern }, getSettings());
+					const text = formatRegexAnalysis(analysis);
+					if (output) {
+						output.clear();
+						output.appendLine(`Regex: /${pattern}/`);
+						output.appendLine('');
+						output.appendLine(text);
+						output.show(true);
+					}
+					if (!analysis.valid) {
+						vscode.window.showErrorMessage(`Invalid regex: ${analysis.error ?? 'unknown error'}`);
+					}
+					return analysis;
+				} catch (error) {
+					vscode.window.showErrorMessage(`Failed to analyze regex: ${errorMessage(error)}`);
+					return undefined;
+				}
+			},
+		),
+
+		vscode.commands.registerCommand(
+			'sentry-playground.convertToTypeScript',
+			async (jsonArg?: unknown) => {
+				const jsonText = typeof jsonArg === 'string' ? jsonArg : getSelectedText();
+				if (jsonText === undefined) {
+					return undefined;
+				}
+
+				try {
+					const parsed = await runBridgeCommand('json-parse', { input: jsonText });
+					if (!parsed.valid) {
+						vscode.window.showErrorMessage(`Invalid JSON: ${parsed.error ?? 'unknown error'}`);
+						return undefined;
+					}
+
+					const result = await runBridgeCommand('ts-convert', { json: parsed.value });
+					if (!result.valid || result.code === undefined) {
+						vscode.window.showErrorMessage(
+							`Failed to convert to TypeScript: ${result.error ?? 'unknown error'}`,
+						);
+						return result;
+					}
+
+					await vscode.env.clipboard.writeText(result.code);
+					if (output) {
+						output.clear();
+						output.appendLine(result.code);
+						output.show(true);
+					}
+					vscode.window.showInformationMessage('TypeScript types copied to clipboard.');
+					return result;
+				} catch (error) {
+					vscode.window.showErrorMessage(`Failed to convert to TypeScript: ${errorMessage(error)}`);
+					return undefined;
+				}
+			},
+		),
 	);
 }
 
 export function deactivate() {
-	// Clean up any resources
+	for (const panel of panels.values()) {
+		panel.dispose();
+	}
+	panels.clear();
+	output = undefined;
 }
 
-// ── Webview panel: Regex ─────────────────────────────────────────────────────
+// ── Webview panels ───────────────────────────────────────────────────────────
 
-class RegexPanel {
-	public static readonly viewType = 'sentry-playground-regex';
+interface PanelSpec {
+	viewType: string;
+	title: string;
+	/** Request types this panel may send to the bridge. */
+	allowed: readonly BridgeRequestType[];
+}
 
+const REGEX_PANEL: PanelSpec = {
+	viewType: 'sentry-playground-regex',
+	title: 'Regex Playground',
+	allowed: ['regex-execute', 'regex-analyze'],
+};
+
+const JSONPATH_PANEL: PanelSpec = {
+	viewType: 'sentry-playground-jsonpath',
+	title: 'JSONPath Playground',
+	allowed: ['jsonpath-query', 'jq-query', 'json-parse', 'json-stringify'],
+};
+
+const TS_PANEL: PanelSpec = {
+	viewType: 'sentry-playground-typescript',
+	title: 'TypeScript Converter',
+	allowed: ['ts-convert', 'json-parse'],
+};
+
+/**
+ * A webview panel whose messages are routed through the bridge. Each incoming
+ * message `{ id, type, ... }` is answered with `{ id, type, success, data | error }`.
+ * The webview UI itself is embedded in step 12.
+ */
+class PlaygroundPanel {
 	private readonly _panel: vscode.WebviewPanel;
-	private readonly _extensionUri: vscode.Uri;
-	private _disposables: vscode.Disposable[] = [];
+	private readonly _disposables: vscode.Disposable[] = [];
+	private _disposed = false;
 
-	constructor(extensionUri: vscode.Uri) {
-		this._extensionUri = extensionUri;
+	constructor(
+		private readonly _extensionUri: vscode.Uri,
+		private readonly _spec: PanelSpec,
+		private readonly _onDispose: () => void,
+	) {
 		this._panel = vscode.window.createWebviewPanel(
-			RegexPanel.viewType,
-			'Regex Playground',
+			_spec.viewType,
+			_spec.title,
 			vscode.ViewColumn.One,
 			{
 				enableScripts: true,
 				retainContextWhenHidden: true,
-			}
+				localResourceRoots: [vscode.Uri.joinPath(_extensionUri, 'dist')],
+			},
 		);
+		this._panel.webview.html = this._getHtmlForWebview(this._panel.webview);
 
 		this._panel.onDidDispose(() => this.dispose(), null, this._disposables);
-
 		this._panel.webview.onDidReceiveMessage(
-			async (message: any) => {
-				switch (message.type) {
-					case 'regex-execute':
-						await this._handleRegexExecute(message);
-						break;
-					case 'regex-analyze':
-						await this._handleRegexAnalyze(message);
-						break;
-					default:
-						vscode.window.showErrorMessage(`Unknown message type: ${message.type}`);
-				}
-			},
+			(message: unknown) => this._handleMessage(message),
 			null,
-			this._disposables
+			this._disposables,
 		);
 	}
 
 	public show() {
 		this._panel.reveal(vscode.ViewColumn.One);
-		this._panel.webview.html = this._getHtmlForWebview(this._panel.webview);
 	}
 
 	public dispose() {
+		if (this._disposed) {
+			return;
+		}
+		this._disposed = true;
+		this._onDispose();
 		this._panel.dispose();
-
 		while (this._disposables.length) {
-			const disposable = this._disposables.pop();
-			if (disposable) {
-				disposable.dispose();
-			}
+			this._disposables.pop()?.dispose();
 		}
 	}
 
-	private async _handleRegexExecute(message: any) {
-		const { input, pattern, flags, maxSteps } = message;
-		try {
-			const result = core.executeRegex(input, pattern, {
-				global: flags.includes('g'),
-				maxSteps,
-			});
-			this._panel.webview.postMessage({
-				type: 'regex-execute-result',
-				id: message.id,
-				result,
-			});
-		} catch (error) {
-			this._panel.webview.postMessage({
-				type: 'regex-execute-error',
-				id: message.id,
-				error: error instanceof Error ? error.message : String(error),
-			});
-		}
-	}
+	private async _handleMessage(message: unknown) {
+		const type =
+			typeof message === 'object' && message !== null
+				? (message as { type?: unknown }).type
+				: undefined;
 
-	private async _handleRegexAnalyze(message: any) {
-		const { pattern, flags } = message;
-		try {
-			const result = core.analyzeRegex(pattern, flags);
-			this._panel.webview.postMessage({
-				type: 'regex-analyze-result',
-				id: message.id,
-				result,
-			});
-		} catch (error) {
-			this._panel.webview.postMessage({
-				type: 'regex-analyze-error',
-				id: message.id,
-				error: error instanceof Error ? error.message : String(error),
-			});
+		const response =
+			typeof type === 'string' && !(this._spec.allowed as readonly string[]).includes(type)
+				? {
+						id: (message as { id?: number | string }).id,
+						type,
+						success: false,
+						error: `Message type "${type}" is not supported by ${this._spec.title}.`,
+					}
+				: await handleBridgeRequest(message, getSettings());
+
+		if (!this._disposed) {
+			await this._panel.webview.postMessage(response);
 		}
 	}
 
 	private _getHtmlForWebview(webview: vscode.Webview) {
 		const scriptUri = webview.asWebviewUri(
-			vscode.Uri.joinPath(this._extensionUri, 'dist', 'webview.js')
+			vscode.Uri.joinPath(this._extensionUri, 'dist', 'webview.js'),
 		);
 
 		return `<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource};">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Regex Playground</title>
-</head>
-<body>
-    <div id="root"></div>
-    <script src="${scriptUri}"></script>
-</body>
-</html>`;
-	}
-}
-
-// ── Webview panel: JSONPath ──────────────────────────────────────────────────
-
-class JsonPathPanel {
-	public static readonly viewType = 'sentry-playground-jsonpath';
-
-	private readonly _panel: vscode.WebviewPanel;
-	private readonly _extensionUri: vscode.Uri;
-	private _disposables: vscode.Disposable[] = [];
-
-	constructor(extensionUri: vscode.Uri) {
-		this._extensionUri = extensionUri;
-		this._panel = vscode.window.createWebviewPanel(
-			JsonPathPanel.viewType,
-			'JSONPath Playground',
-			vscode.ViewColumn.One,
-			{
-				enableScripts: true,
-				retainContextWhenHidden: true,
-			}
-		);
-
-		this._panel.onDidDispose(() => this.dispose(), null, this._disposables);
-
-		this._panel.webview.onDidReceiveMessage(
-			async (message: any) => {
-				switch (message.type) {
-					case 'jsonpath-query':
-						await this._handleJsonPathQuery(message);
-						break;
-					case 'jq-query':
-						await this._handleJqQuery(message);
-						break;
-					case 'json-parse':
-						await this._handleJsonParse(message);
-						break;
-					default:
-						vscode.window.showErrorMessage(`Unknown message type: ${message.type}`);
-				}
-			},
-			null,
-			this._disposables
-		);
-	}
-
-	public show() {
-		this._panel.reveal(vscode.ViewColumn.One);
-		this._panel.webview.html = this._getHtmlForWebview(this._panel.webview);
-	}
-
-	public dispose() {
-		this._panel.dispose();
-
-		while (this._disposables.length) {
-			const disposable = this._disposables.pop();
-			if (disposable) {
-				disposable.dispose();
-			}
-		}
-	}
-
-	private async _handleJsonPathQuery(message: any) {
-		const { json, path } = message;
-		try {
-			const result = core.queryJSONPath(json, path);
-			this._panel.webview.postMessage({
-				type: 'jsonpath-query-result',
-				id: message.id,
-				result,
-			});
-		} catch (error) {
-			this._panel.webview.postMessage({
-				type: 'jsonpath-query-error',
-				id: message.id,
-				error: error instanceof Error ? error.message : String(error),
-			});
-		}
-	}
-
-	private async _handleJqQuery(message: any) {
-		const { json, filter } = message;
-		try {
-			const result = core.queryWithJq(json, filter);
-			this._panel.webview.postMessage({
-				type: 'jq-query-result',
-				id: message.id,
-				result,
-			});
-		} catch (error) {
-			this._panel.webview.postMessage({
-				type: 'jq-query-error',
-				id: message.id,
-				error: error instanceof Error ? error.message : String(error),
-			});
-		}
-	}
-
-	private async _handleJsonParse(message: any) {
-		const { json } = message;
-		try {
-			const result = core.parseJSON(json);
-			this._panel.webview.postMessage({
-				type: 'json-parse-result',
-				id: message.id,
-				result,
-			});
-		} catch (error) {
-			this._panel.webview.postMessage({
-				type: 'json-parse-error',
-				id: message.id,
-				error: error instanceof Error ? error.message : String(error),
-			});
-		}
-	}
-
-	private _getHtmlForWebview(webview: vscode.Webview) {
-		const scriptUri = webview.asWebviewUri(
-			vscode.Uri.joinPath(this._extensionUri, 'dist', 'webview.js')
-		);
-
-		return `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>JSONPath Playground</title>
-</head>
-<body>
-    <div id="root"></div>
-    <script src="${scriptUri}"></script>
-</body>
-</html>`;
-	}
-}
-
-// ── Webview panel: TypeScript ────────────────────────────────────────────────
-
-class TsPanel {
-	public static readonly viewType = 'sentry-playground-typescript';
-
-	private readonly _panel: vscode.WebviewPanel;
-	private readonly _extensionUri: vscode.Uri;
-	private _disposables: vscode.Disposable[] = [];
-
-	constructor(extensionUri: vscode.Uri) {
-		this._extensionUri = extensionUri;
-		this._panel = vscode.window.createWebviewPanel(
-			TsPanel.viewType,
-			'TypeScript Converter',
-			vscode.ViewColumn.One,
-			{
-				enableScripts: true,
-				retainContextWhenHidden: true,
-			}
-		);
-
-		this._panel.onDidDispose(() => this.dispose(), null, this._disposables);
-
-		this._panel.webview.onDidReceiveMessage(
-			async (message: any) => {
-				switch (message.type) {
-					case 'ts-convert':
-						await this._handleTsConvert(message);
-						break;
-					default:
-						vscode.window.showErrorMessage(`Unknown message type: ${message.type}`);
-				}
-			},
-			null,
-			this._disposables
-		);
-	}
-
-	public show() {
-		this._panel.reveal(vscode.ViewColumn.One);
-		this._panel.webview.html = this._getHtmlForWebview(this._panel.webview);
-	}
-
-	public dispose() {
-		this._panel.dispose();
-
-		while (this._disposables.length) {
-			const disposable = this._disposables.pop();
-			if (disposable) {
-				disposable.dispose();
-			}
-		}
-	}
-
-	private async _handleTsConvert(message: any) {
-		const { json } = message;
-		try {
-			const result = await core.convertToTypeScript(json);
-			this._panel.webview.postMessage({
-				type: 'ts-convert-result',
-				id: message.id,
-				result,
-			});
-		} catch (error) {
-			this._panel.webview.postMessage({
-				type: 'ts-convert-error',
-				id: message.id,
-				error: error instanceof Error ? error.message : String(error),
-			});
-		}
-	}
-
-	private _getHtmlForWebview(webview: vscode.Webview) {
-		const scriptUri = webview.asWebviewUri(
-			vscode.Uri.joinPath(this._extensionUri, 'dist', 'webview.js')
-		);
-
-		return `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>TypeScript Converter</title>
+    <title>${this._spec.title}</title>
 </head>
 <body>
     <div id="root"></div>

@@ -32,7 +32,7 @@ Monorepo structure with `core` and `web` packages. `core` exports pure functions
 - [x] 6. Add JSON-to-TypeScript conversion in `core` using `json-schema-to-typescript` with configurable output.
 - [x] 7. Create Web Worker in `web` to offload regex and JSONPath execution, ensuring UI responsiveness.
 - [x] 8. Develop UI components for filter/search modes, query history, example presets, and live result panels.
-- [ ] 9. Refactor `core` exports to expose only pure functions; remove all UI dependencies from `core` package.
+- [x] 9. Refactor `core` exports to expose only pure functions; remove all UI dependencies from `core` package.
 - [ ] 10. Scaffold VS Code extension project; define `package.json` with activation events, commands, and webview configuration.
 - [ ] 11. Implement VS Code bridge: register commands that invoke `core` functions and return results to the extension host.
 - [ ] 12. Embed `web` UI as a webview in VS Code extension; implement message passing between webview and extension.

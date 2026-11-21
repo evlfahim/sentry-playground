@@ -21,8 +21,13 @@ export {
 export {
   queryJSONPath,
   queryWithJq,
+  jsonPathToJq,
+  normaliseJsonPath,
+  jqToJSONPath,
   type JSONPathQueryResult,
   type JSONPathOptions,
+  type JSONPathResultType,
+  type JSONPathFullResult,
 } from './jsonpath/query.js';
 
 export {

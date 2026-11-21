@@ -24,7 +24,7 @@ TypeScript, Vite, React, jsonpath-plus, regexp-tree, json-schema-to-typescript, 
 Monorepo structure with `core` and `web` packages. `core` exports pure functions for regex, JSONPath, and TS conversion. `web` provides the UI. VS Code extension imports `core` directly, uses VS Code APIs to bridge commands, and embeds `web` as a webview, ensuring zero coupling between core logic and the extension host.
 
 ## Steps
-- [ ] 1. Initialize monorepo with `core` and `web` packages; configure TypeScript, Vite, and Vitest; add initial tests for regex safety and JSON parsing.
+- [x] 1. Initialize monorepo with `core` and `web` packages; configure TypeScript, Vite, and Vitest; add initial tests for regex safety and JSON parsing.
 - [ ] 2. Implement regex engine wrapper in `core` with step-limit safety, live match extraction, and error handling.
 - [ ] 3. Integrate `regexp-tree` in `core` to analyze regex patterns and generate human-readable explanations.
 - [ ] 4. Build JSON tree viewer in `web` with depth coloring, expand/collapse, and click-to-copy JSONPath/jq paths.

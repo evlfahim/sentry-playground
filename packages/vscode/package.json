@@ -1,0 +1,148 @@
+{
+  "name": "sentry-playground",
+  "displayName": "Sentry Playground",
+  "description": "A local-first, DoS-safe regex and JSON playground with live explanations, RFC 9535-aligned JSONPath, and TypeScript conversion.",
+  "version": "0.1.0",
+  "publisher": "sentry-playground",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Other"
+  ],
+  "keywords": [
+    "regex",
+    "jsonpath",
+    "json",
+    "typescript",
+    "playground",
+    "json-schema"
+  ],
+  "activationEvents": [
+    "onCommand:sentry-playground.regex",
+    "onCommand:sentry-playground.jsonpath",
+    "onCommand:sentry-playground.typescript",
+    "onCommand:sentry-playground.explainRegex",
+    "onCommand:sentry-playground.convertToTypeScript"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "sentry-playground.regex",
+        "title": "Sentry Playground: Open Regex Playground",
+        "icon": "$(symbol-regex)"
+      },
+      {
+        "command": "sentry-playground.jsonpath",
+        "title": "Sentry Playground: Open JSONPath Playground",
+        "icon": "$(symbol-property)"
+      },
+      {
+        "command": "sentry-playground.typescript",
+        "title": "Sentry Playground: Open TypeScript Converter",
+        "icon": "$(symbol-class)"
+      },
+      {
+        "command": "sentry-playground.explainRegex",
+        "title": "Sentry Playground: Explain Regex",
+        "description": "Explain the regex pattern at the current cursor position"
+      },
+      {
+        "command": "sentry-playground.convertToTypeScript",
+        "title": "Sentry Playground: Convert Selection to TypeScript",
+        "description": "Convert the selected JSON text to TypeScript types"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "sentry-playground.explainRegex",
+          "when": "editorHasSelection",
+          "group": "sentry-playground@1"
+        },
+        {
+          "command": "sentry-playground.convertToTypeScript",
+          "when": "editorHasSelection",
+          "group": "sentry-playground@2"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "sentry-playground.regex",
+          "when": "activeWebviewPanelId == sentry-playground-regex",
+          "group": "navigation@1"
+        },
+        {
+          "command": "sentry-playground.jsonpath",
+          "when": "activeWebviewPanelId == sentry-playground-jsonpath",
+          "group": "navigation@1"
+        },
+        {
+          "command": "sentry-playground.typescript",
+          "when": "activeWebviewPanelId == sentry-playground-typescript",
+          "group": "navigation@1"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "sentry-playground.regex",
+        "key": "ctrl+shift+r",
+        "mac": "cmd+shift+r",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "sentry-playground.jsonpath",
+        "key": "ctrl+shift+j",
+        "mac": "cmd+shift+j",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "sentry-playground.typescript",
+        "key": "ctrl+shift+t",
+        "mac": "cmd+shift+t",
+        "when": "editorTextFocus"
+      }
+    ],
+    "configuration": {
+      "title": "Sentry Playground",
+      "properties": {
+        "sentryPlayground.regexMaxSteps": {
+          "type": "number",
+          "default": 1000000,
+          "description": "Maximum number of steps for regex execution to prevent DoS."
+        },
+        "sentryPlayground.defaultJsonPathStyle": {
+          "type": "string",
+          "enum": [
+            "jsonpath",
+            "jq"
+          ],
+          "default": "jsonpath",
+          "description": "Default query style for JSONPath queries."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run package",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "tsc -p ./ && npm run bundle",
+    "bundle": "npx esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:@sentry-playground/core --format=cjs --platform=node",
+    "test": "npm run compile && npm run lint",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@sentry-playground/core": "*"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.85.0",
+    "@types/node": "^20.0.0",
+    "typescript": "^5.4.0",
+    "esbuild": "^0.20.0"
+  }
+}

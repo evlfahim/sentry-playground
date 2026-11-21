@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react';
-import { parseJSON, stringifyJSON } from '@sentry-playground/core';
+import { parseJSON, stringifyJSON, convertToTypeScript } from '@sentry-playground/core';
 import JsonTreeView from './components/JsonTreeView';
 
 export function App() {
@@ -22,7 +22,9 @@ export function App() {
   const [parseResult, setParseResult] = useState(() =>
     parseJSON(jsonInput),
   );
-  const [activeTab, setActiveTab] = useState<'tree' | 'formatted'>('tree');
+  const [activeTab, setActiveTab] = useState<'tree' | 'formatted' | 'typescript'>('tree');
+  const [tsResult, setTsResult] = useState<{ valid: boolean; code?: string; error?: string } | null>(null);
+  const [tsGenerating, setTsGenerating] = useState(false);
 
   const handleInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = e.target.value;
@@ -43,6 +45,20 @@ export function App() {
       const minified = stringifyJSON(parseResult.value);
       setJsonInput(minified);
       setParseResult(parseJSON(minified));
+    }
+  }, [parseResult]);
+
+  const handleConvertToTS = useCallback(async () => {
+    if (!parseResult.valid || !parseResult.value) return;
+    setTsGenerating(true);
+    setTsResult(null);
+    try {
+      const result = await convertToTypeScript(parseResult.value, { name: 'Root' });
+      setTsResult(result);
+    } catch {
+      setTsResult({ valid: false, error: 'Conversion failed' });
+    } finally {
+      setTsGenerating(false);
     }
   }, [parseResult]);
 
@@ -138,6 +154,19 @@ export function App() {
             >
               Formatted
             </button>
+            <button
+              onClick={() => setActiveTab('typescript')}
+              style={{
+                padding: '6px 12px',
+                background: activeTab === 'typescript' ? '#4a90d9' : '#f0f0f0',
+                color: activeTab === 'typescript' ? 'white' : '#333',
+                border: '1px solid #ccc',
+                borderRadius: 4,
+                cursor: 'pointer',
+              }}
+            >
+              TypeScript
+            </button>
           </div>
 
           {activeTab === 'tree' && (
@@ -159,6 +188,50 @@ export function App() {
             >
               {stringifyJSON(parseResult.value, 2)}
             </pre>
+          )}
+
+          {activeTab === 'typescript' && (
+            <div>
+              <button
+                onClick={handleConvertToTS}
+                disabled={tsGenerating}
+                style={{
+                  padding: '6px 12px',
+                  background: '#4a90d9',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: 4,
+                  cursor: tsGenerating ? 'not-allowed' : 'pointer',
+                  marginBottom: 8,
+                }}
+              >
+                {tsGenerating ? 'Generating...' : 'Convert to TypeScript'}
+              </button>
+              {tsResult && (
+                <>
+                  {tsResult.valid ? (
+                    <pre
+                      style={{
+                        background: '#fafafa',
+                        padding: 16,
+                        borderRadius: 8,
+                        border: '1px solid #e0e0e0',
+                        overflow: 'auto',
+                        maxHeight: '60vh',
+                        fontSize: 13,
+                        fontFamily: 'monospace',
+                      }}
+                    >
+                      {tsResult.code}
+                    </pre>
+                  ) : (
+                    <div style={{ color: '#d32f2f', marginTop: 8, fontSize: 13 }}>
+                      ⚠️ {tsResult.error}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           )}
         </section>
       )}

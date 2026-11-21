@@ -14,4 +14,16 @@ export default defineConfig({
       '@sentry-playground/core': fileURLToPath(new URL('../core/src/index.ts', import.meta.url)),
     },
   },
+  build: {
+    rollupOptions: {
+      // Externalize Node.js-only dependencies that core imports dynamically.
+      // The browser will never load them (the function catches errors), but
+      // bundling them pulls in prettier → fs/path/url/module which fails.
+      external: [
+        'json-schema-to-typescript',
+        'jsonpath-plus',
+        'regexp-tree',
+      ],
+    },
+  },
 });

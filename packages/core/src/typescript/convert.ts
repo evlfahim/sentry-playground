@@ -1,8 +1,8 @@
 /**
  * JSON to TypeScript type conversion.
+ * Uses dynamic import to avoid bundling Node.js dependencies (json-schema-to-typescript)
+ * in the browser build.
  */
-
-import { compile as compileSchema } from 'json-schema-to-typescript';
 
 export interface TSConversionOptions {
   /** Name for the generated interface/type. */
@@ -28,6 +28,7 @@ export interface TSConversionResult {
 
 /**
  * Convert a JSON value to TypeScript types.
+ * Lazy-loads json-schema-to-typescript to avoid bundling Node.js dependencies.
  */
 export async function convertToTypeScript(
   json: unknown,
@@ -56,6 +57,12 @@ export async function convertToTypeScript(
         lineCount: 1,
       };
     }
+
+    // Lazy-load json-schema-to-typescript to avoid bundling Node.js deps
+    const { compile: compileSchema } = await import(
+      /* webpackChunkName: "json-schema-to-typescript" */
+      'json-schema-to-typescript'
+    );
 
     const schema = buildSchema(json);
     const code = await compileSchema(schema, name, {

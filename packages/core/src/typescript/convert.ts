@@ -43,7 +43,7 @@ export function convertToTypeScript(
   } = options;
 
   try {
-    const code = buildTypeScript(json, name);
+    const code = buildTypeScript(json, name, bannerComment);
     return {
       valid: true,
       code,
@@ -59,70 +59,110 @@ export function convertToTypeScript(
 
 /**
  * Build a TypeScript type declaration from a JSON value.
+ * Collects all nested types and generates separate interface declarations.
  */
-function buildTypeScript(value: unknown, name: string): string {
+function buildTypeScript(value: unknown, name: string, bannerComment?: string): string {
   const lines: string[] = [];
   if (bannerComment) {
     lines.push(bannerComment);
     lines.push('');
   }
 
-  const body = buildInterface(value, name, new Set());
-  lines.push(body);
+  // Handle primitive root values specially
+  if (value === null || typeof value !== 'object') {
+    const typeMap: Record<string, string> = {
+      string: 'string',
+      number: 'number',
+      boolean: 'boolean',
+    };
+    const tsType = value === null ? 'unknown' : typeMap[typeof value] ?? 'unknown';
+    lines.push(`export type ${name} = ${tsType};`);
+    lines.push('');
+    return lines.join('\n');
+  }
+
+  // Collect all nested types first (using the provided name for the root)
+  const typeCollector = new TypeCollector();
+  const rootDecl = buildInlineType(value, name, new Set(), typeCollector, true);
+  lines.push(rootDecl);
   lines.push('');
+
+  // Generate all nested interfaces (skip the root which is already output)
+  for (const decl of typeCollector.declarations) {
+    lines.push(decl);
+    lines.push('');
+  }
+
   return lines.join('\n');
 }
 
 /**
- * Build an interface/type declaration for a JSON value.
+ * Collects all unique nested types from a JSON value.
  */
-function buildInterface(value: unknown, name: string, seen: Set<unknown>): string {
-  if (value === null) {
-    return `export type ${name} = null;`;
+class TypeCollector {
+  /** Full interface declarations (e.g. `export interface Foo { ... }`). */
+  declarations: string[] = [];
+  /** Set of already-registered type names to avoid duplicates. */
+  registered = new Set<string>();
+  /** Counter for generating unique type names. */
+  counter = 0;
+
+  /** Register a type name and return it (deduplicates). */
+  register(name: string): string {
+    if (this.registered.has(name)) {
+      return name;
+    }
+    this.registered.add(name);
+    return name;
   }
 
-  if (Array.isArray(value)) {
-    if (value.length === 0) {
-      return `export type ${name} = never[];`;
-    }
-    // Use the first element's type for the array
-    const itemType = buildInlineType(value[0], 'Item', seen);
-    return `export type ${name} = ${itemType}[];`;
+  /** Register a new type with a generated name. Returns the generated name. */
+  registerNew(body: string): string {
+    let name: string;
+    do {
+      name = `Type${this.counter++}`;
+    } while (this.registered.has(name));
+    this.registered.add(name);
+    this.declarations.push(`export interface ${name} {\n${body}\n}`);
+    return name;
+  }
+}
+
+/**
+ * Collect all nested types from a JSON value, registering them in the collector.
+ * Returns the full interface declaration string for this value.
+ * @param useProvidedName - If true, use the provided name instead of generating one.
+ */
+function collectTypes(value: unknown, name: string, collector: TypeCollector, useProvidedName: boolean): string {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return 'unknown';
   }
 
-  if (typeof value === 'object') {
-    if (seen.has(value)) {
-      return `export type ${name} = unknown;`;
-    }
-    seen = new Set(seen);
-    seen.add(value);
-
-    const props: string[] = [];
-    let idx = 0;
-    for (const [key, val] of Object.entries(value)) {
-      const propName = sanitizePropertyName(key);
-      const propType = buildInlineType(val, `Prop${idx}`, seen);
-      props.push(`  ${propName}: ${propType};`);
-      idx++;
-    }
-
-    return `export interface ${name} {\n${props.join('\n')}\n}`;
+  const obj = value as Record<string, unknown>;
+  const props: string[] = [];
+  for (const [key, val] of Object.entries(obj)) {
+    const propName = sanitizePropertyName(key);
+    const propType = buildInlineType(val, `Prop${collector.counter}`, new Set(), collector);
+    props.push(`  ${propName}: ${propType};`);
   }
 
-  // Primitive types
-  const typeMap: Record<string, string> = {
-    string: 'string',
-    number: 'number',
-    boolean: 'boolean',
-  };
-  const tsType = typeMap[typeof value] ?? 'unknown';
-  return `export type ${name} = ${tsType};`;
+  const body = props.join('\n');
+  const typeName = useProvidedName ? collector.register(name) : collector.registerNew(body);
+  return `export interface ${typeName} {\n${body}\n}`;
 }
 
 /**
  * Build an inline type for a value (handles unions for arrays with mixed types).
+ * Uses registered type names for nested objects/arrays.
+ * @param isRoot - If true, this is the root value and should use the provided name.
  */
-function buildInlineType(value: unknown, name: string, seen: Set<unknown>): string {
+function buildInlineType(
+  value: unknown,
+  name: string,
+  seen: Set<unknown>,
+  collector: TypeCollector,
+  isRoot = false,
+): string {
   if (value === null) {
     return 'null';
   }
@@ -134,16 +174,23 @@ function buildInlineType(value: unknown, name: string, seen: Set<unknown>): stri
     // Collect unique types from array elements
     const types = new Set<string>();
     for (const item of value) {
-      types.add(buildInlineType(item, name, seen));
+      types.add(buildInlineType(item, name, seen, collector));
     }
     if (types.size === 1) {
-      return types.values().next().value;
+      const arr = Array.from(types);
+      return `${arr[0]}[]`;
     }
-    return Array.from(types).join(' | ');
+    return `(${Array.from(types).join(' | ')})[]`;
   }
 
   if (typeof value === 'object') {
-    return buildInterface(value, name, seen);
+    if (seen.has(value)) {
+      return 'unknown';
+    }
+    seen = new Set(seen);
+    seen.add(value);
+
+    return collectTypes(value, name, collector, isRoot);
   }
 
   const typeMap: Record<string, string> = {
@@ -164,4 +211,34 @@ function sanitizePropertyName(name: string): string {
   }
   // Otherwise, quote it
   return `"${name}"`;
+}
+
+/**
+ * Build a JSON Schema object from a JSON value. Used by the extension host
+ * for full TypeScript conversion via json-schema-to-typescript.
+ */
+export function buildSchema(value: unknown): unknown {
+  if (value === null) {
+    return { type: 'null' };
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) {
+      return { type: 'array', items: {} };
+    }
+    return {
+      type: 'array',
+      items: buildSchema(value[0]),
+    };
+  }
+  if (typeof value === 'object') {
+    const schema: Record<string, unknown> = { type: 'object' };
+    const properties: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value)) {
+      properties[key] = buildSchema(val);
+    }
+    schema.properties = properties;
+    schema.required = Object.keys(properties);
+    return schema;
+  }
+  return { type: typeof value };
 }

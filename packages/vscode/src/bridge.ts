@@ -329,7 +329,7 @@ async function convertToTypeScript(
     // Lazy-load json-schema-to-typescript (Node.js-only)
     const { compile: compileSchema } = await import('json-schema-to-typescript');
 
-    const schema = core.buildSchema(json);
+    const schema = core.buildSchema(json) as any;
     const code = await compileSchema(schema, name, {
       bannerComment,
       format,

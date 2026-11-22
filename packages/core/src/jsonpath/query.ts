@@ -350,21 +350,27 @@ export function queryJSONPath(
 export function jqToJSONPath(jqExpr: string): string {
   let expr = jqExpr;
 
-  // jq root `.` → JSONPath root `$`
-  // Replace leading `.` with `$` but keep the dot for the next segment
+  // Step 1: Replace .. with a placeholder so the .key replacement below
+  // doesn't mangle recursive descent expressions.
+  expr = expr.replace(/\.\./g, '\x00RD\x00');
+
+  // Step 2: jq root `.` → JSONPath root `$`
   expr = expr.replace(/^\./, '$.');
 
-  // jq `.["key"]` → JSONPath `['key']`
+  // Step 3: jq `.["key"]` → JSONPath `['key']`
   expr = expr.replace(/\["([^"]*)"\]/g, "['$1']");
 
-  // jq `.key` → JSONPath `['key']`
+  // Step 4: jq `.key` → JSONPath `['key']`
   expr = expr.replace(/\.([A-Za-z_][A-Za-z0-9_]*)/g, "['$1']");
 
-  // jq `.[0]` → JSONPath `[0]`
+  // Step 5: jq `.[0]` → JSONPath `[0]`
   expr = expr.replace(/\.\[/g, '[');
 
-  // jq `.[*]` → JSONPath `[*]`
+  // Step 6: jq `.[*]` → JSONPath `[*]`
   expr = expr.replace(/\.\[\*\]/g, '[*]');
+
+  // Step 7: Restore recursive descent as `$..`
+  expr = expr.replace(/\x00RD\x00/g, '$..');
 
   return expr;
 }

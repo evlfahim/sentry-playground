@@ -35,7 +35,7 @@ Monorepo structure with `core` and `web` packages. `core` exports pure functions
 - [x] 9. Refactor `core` exports to expose only pure functions; remove all UI dependencies from `core` package.
 - [x] 10. Scaffold VS Code extension project; define `package.json` with activation events, commands, and webview configuration.
 - [x] 11. Refactor packages/vscode/src/extension.ts to use the new bridge.ts for command handling, ensuring proper disposal of webview panels and correct message payload mapping.
-- [ ] 12. Update packages/vscode/src/bridge.ts to handle configuration settings (regexMaxSteps) and ensure all core function calls return standardized success/error responses compatible with the webview.
+- [x] 12. Update packages/vscode/src/bridge.ts to handle configuration settings (regexMaxSteps) and ensure all core function calls return standardized success/error responses compatible with the webview.
 - [ ] 13. Verify the VS Code extension builds successfully with tsc and npm run build, and confirm that the core library is correctly bundled or resolved for CommonJS consumption.
 - [ ] 14. Embed `web` UI as a webview in VS Code extension; implement message passing between webview and extension.
 - [ ] 15. Add integration tests for VS Code extension commands and verify JSONPath compliance against test suite.

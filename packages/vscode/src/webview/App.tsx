@@ -1,34 +1,51 @@
 /**
- * Webview App – the full playground UI rendered inside a VS Code webview.
+ * Webview App – the playground UI rendered inside a VS Code webview.
  *
- * All operations go through the WebviewClient so the extension host performs
- * the actual work (regex, JSONPath, TypeScript conversion).
+ * It reuses the UI components from `packages/web`. Regex execution/analysis,
+ * JSONPath/jq queries, formatting and TypeScript conversion are sent to the
+ * extension host through the WebviewClient; only live JSON validation while
+ * typing runs locally (it is a plain `JSON.parse`).
+ *
+ * Components are imported by file rather than from the web package index,
+ * because the index also exports the web RegexPanel/JsonPathPanel, which call
+ * `core` directly and would pull jsonpath-plus/regexp-tree into the bundle.
  */
 
 import { useState, useCallback, useRef, useEffect } from 'react';
-import {
-  parseJSON,
-  stringifyJSON,
-  type JSONParseResult,
-  type JSONPathQueryResult,
-  type RegexResult,
-  type RegexAnalysis,
-  type TSConversionResult,
-} from '@sentry-playground/core';
+import type { TSConversionResult } from '@sentry-playground/core';
+import { parseJSON, stringifyJSON, type JSONParseResult } from '@sentry-playground/core/json/parse';
+import JsonTreeView from '@sentry-playground/web/components/JsonTreeView';
+import ExamplePresets, { type Preset } from '@sentry-playground/web/components/ExamplePresets';
+import QueryHistory, { type HistoryEntry } from '@sentry-playground/web/components/QueryHistory';
+import type { WebviewView } from '../protocol';
 import { webviewClient } from './client';
-import {
-  JsonTreeView,
-  ExamplePresets,
-  QueryHistory,
-  type Preset,
-  type HistoryEntry,
-} from '@sentry-playground/web';
 import WebviewRegexPanel from './WebviewRegexPanel';
 import WebviewJsonPathPanel from './WebviewJsonPathPanel';
 
 type MainTab = 'json' | 'regex' | 'jsonpath';
+type JsonTab = 'tree' | 'formatted' | 'typescript';
 
-export default function App() {
+function tabsForView(view: WebviewView): { mainTab: MainTab; jsonTab?: JsonTab } {
+  switch (view) {
+    case 'typescript':
+      return { mainTab: 'json', jsonTab: 'typescript' };
+    case 'regex':
+      return { mainTab: 'regex' };
+    case 'jsonpath':
+      return { mainTab: 'jsonpath' };
+    default:
+      return { mainTab: 'json' };
+  }
+}
+
+export interface AppProps {
+  /** View to show first (from the `data-view` attribute the extension sets). */
+  initialView?: WebviewView;
+}
+
+export default function App({ initialView = 'json' }: AppProps) {
+  const initialTabs = tabsForView(initialView);
+
   // ── JSON state ──────────────────────────────────────────────────────────────
   const [jsonInput, setJsonInput] = useState(
     JSON.stringify(
@@ -47,9 +64,10 @@ export default function App() {
     ),
   );
   const [parseResult, setParseResult] = useState<JSONParseResult>(() => parseJSON(jsonInput));
-  const [jsonTab, setJsonTab] = useState<'tree' | 'formatted' | 'typescript'>('tree');
+  const [jsonTab, setJsonTab] = useState<JsonTab>(initialTabs.jsonTab ?? 'tree');
   const [tsResult, setTsResult] = useState<TSConversionResult | null>(null);
   const [tsGenerating, setTsGenerating] = useState(false);
+  const [hostError, setHostError] = useState<string | null>(null);
 
   // ── Regex state ─────────────────────────────────────────────────────────────
   const [regexPattern, setRegexPattern] = useState('');
@@ -61,7 +79,7 @@ export default function App() {
   const [jsonpathMode, setJsonpathMode] = useState<'jsonpath' | 'jq'>('jsonpath');
 
   // ── Main tab ────────────────────────────────────────────────────────────────
-  const [mainTab, setMainTab] = useState<MainTab>('json');
+  const [mainTab, setMainTab] = useState<MainTab>(initialTabs.mainTab);
 
   // ── Query history ───────────────────────────────────────────────────────────
   const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -70,100 +88,96 @@ export default function App() {
   // ── Example presets ─────────────────────────────────────────────────────────
   const [presetCategory, setPresetCategory] = useState('all');
 
+  // ── Host messages ───────────────────────────────────────────────────────────
+  // The extension asks us to switch views when a command re-reveals the panel.
+  useEffect(
+    () =>
+      webviewClient.onHostMessage(message => {
+        const tabs = tabsForView(message.view);
+        setMainTab(tabs.mainTab);
+        if (tabs.jsonTab) {
+          setJsonTab(tabs.jsonTab);
+        }
+      }),
+    [],
+  );
+
   // ── JSON handlers ───────────────────────────────────────────────────────────
-  const handleJsonInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const value = e.target.value;
+  const applyJsonText = useCallback((value: string) => {
     setJsonInput(value);
     setParseResult(parseJSON(value));
   }, []);
 
-  const handleFormat = useCallback(async () => {
-    if (parseResult.valid && parseResult.value) {
-      try {
-        const formatted = await webviewClient.stringifyJSON(parseResult.value, 2);
-        setJsonInput(formatted);
-        setParseResult(parseJSON(formatted));
-      } catch {
-        // stringify should never fail for valid JSON, but handle gracefully
-      }
-    }
-  }, [parseResult]);
+  const handleJsonInputChange = useCallback(
+    (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+      applyJsonText(e.target.value);
+    },
+    [applyJsonText],
+  );
 
-  const handleMinify = useCallback(async () => {
-    if (parseResult.valid && parseResult.value) {
+  const reformat = useCallback(
+    async (indent: number | string) => {
+      if (!parseResult.valid) return;
       try {
-        const minified = await webviewClient.stringifyJSON(parseResult.value);
-        setJsonInput(minified);
-        setParseResult(parseJSON(minified));
-      } catch {
-        // stringify should never fail for valid JSON, but handle gracefully
+        setHostError(null);
+        applyJsonText(await webviewClient.stringifyJSON(parseResult.value, indent));
+      } catch (error) {
+        setHostError(error instanceof Error ? error.message : String(error));
       }
-    }
-  }, [parseResult]);
+    },
+    [parseResult, applyJsonText],
+  );
+
+  const handleFormat = useCallback(() => reformat(2), [reformat]);
+  // An empty-string indent gives compact output (a missing indent defaults to 2).
+  const handleMinify = useCallback(() => reformat(''), [reformat]);
 
   const handleConvertToTS = useCallback(async () => {
-    if (!parseResult.valid || !parseResult.value) return;
+    if (!parseResult.valid) return;
     setTsGenerating(true);
     setTsResult(null);
     try {
       const result = await webviewClient.convertToTypeScript(parseResult.value, { name: 'Root' });
       setTsResult(result);
-    } catch {
-      setTsResult({ valid: false, error: 'Conversion failed' });
+    } catch (error) {
+      setTsResult({ valid: false, error: error instanceof Error ? error.message : 'Conversion failed' });
     } finally {
       setTsGenerating(false);
     }
   }, [parseResult]);
 
-  // ── Regex handlers ──────────────────────────────────────────────────────────
-  const handleRegexMatchSelect = useCallback(
-    (match: { pattern: string; input: string; match: string; index: number }) => {
-      console.log('Match selected:', match);
-    },
-    [],
-  );
-
-  // ── JSONPath handlers ───────────────────────────────────────────────────────
-  const handleJsonpathResultSelect = useCallback(
-    (result: { query: string; value: unknown; path?: string }) => {
-      console.log('Result selected:', result);
-    },
-    [],
-  );
-
   // ── History helpers ─────────────────────────────────────────────────────────
-  const addToHistory = useCallback(
-    (entry: Omit<HistoryEntry, 'id' | 'timestamp'>) => {
-      const newEntry: HistoryEntry = {
-        ...entry,
-        id: `hist-${++historyIdRef.current}`,
-        timestamp: Date.now(),
-      };
-      setHistory(prev => [newEntry, ...prev].slice(0, 100));
-    },
-    [],
-  );
-
-  const handleHistorySelect = useCallback((entry: HistoryEntry) => {
-    switch (entry.type) {
-      case 'regex':
-        setMainTab('regex');
-        setRegexPattern(entry.query);
-        setRegexInput(entry.label);
-        break;
-      case 'jsonpath':
-      case 'jq':
-        setMainTab('jsonpath');
-        setJsonpathQuery(entry.query);
-        setJsonpathMode(entry.type === 'jq' ? 'jq' : 'jsonpath');
-        break;
-      case 'json':
-        setMainTab('json');
-        setJsonInput(entry.query);
-        setParseResult(parseJSON(entry.query));
-        break;
-    }
+  const addToHistory = useCallback((entry: Omit<HistoryEntry, 'id' | 'timestamp'>) => {
+    const newEntry: HistoryEntry = {
+      ...entry,
+      id: `hist-${++historyIdRef.current}`,
+      timestamp: Date.now(),
+    };
+    setHistory(prev => [newEntry, ...prev].slice(0, 100));
   }, []);
+
+  const handleHistorySelect = useCallback(
+    (entry: HistoryEntry) => {
+      switch (entry.type) {
+        case 'regex':
+          setMainTab('regex');
+          setRegexPattern(entry.query);
+          setRegexInput(entry.label);
+          break;
+        case 'jsonpath':
+        case 'jq':
+          setMainTab('jsonpath');
+          setJsonpathQuery(entry.query);
+          setJsonpathMode(entry.type === 'jq' ? 'jq' : 'jsonpath');
+          break;
+        case 'json':
+          setMainTab('json');
+          applyJsonText(entry.query);
+          break;
+      }
+    },
+    [applyJsonText],
+  );
 
   const handleHistoryClear = useCallback(() => {
     setHistory([]);
@@ -187,8 +201,7 @@ export default function App() {
           break;
         case 'json':
           setMainTab('json');
-          setJsonInput(preset.json || '');
-          setParseResult(parseJSON(preset.json || ''));
+          applyJsonText(preset.json || '');
           addToHistory({
             type: 'json',
             label: preset.label,
@@ -217,7 +230,7 @@ export default function App() {
           break;
       }
     },
-    [addToHistory],
+    [addToHistory, applyJsonText],
   );
 
   // ── Styles ──────────────────────────────────────────────────────────────────
@@ -234,7 +247,7 @@ export default function App() {
     marginRight: 4,
   });
 
-  const jsonTabStyle = (tab: 'tree' | 'formatted' | 'typescript') => ({
+  const jsonTabStyle = (tab: JsonTab) => ({
     padding: '6px 12px',
     background: jsonTab === tab ? '#4a90d9' : '#f0f0f0',
     color: jsonTab === tab ? 'white' : '#333',
@@ -244,6 +257,17 @@ export default function App() {
     fontSize: 12,
     fontWeight: jsonTab === tab ? 600 : 400,
   });
+
+  const preStyle = {
+    background: '#fafafa',
+    padding: 16,
+    borderRadius: 8,
+    border: '1px solid #e0e0e0',
+    overflow: 'auto',
+    maxHeight: '60vh',
+    fontSize: 13,
+    fontFamily: 'monospace',
+  } as const;
 
   return (
     <div style={{ fontFamily: 'system-ui, sans-serif', maxWidth: 1200, margin: '0 auto', padding: 24 }}>
@@ -281,11 +305,7 @@ export default function App() {
           />
         </div>
         <div style={{ width: 280, flexShrink: 0 }}>
-          <QueryHistory
-            entries={history}
-            onSelect={handleHistorySelect}
-            onClear={handleHistoryClear}
-          />
+          <QueryHistory entries={history} onSelect={handleHistorySelect} onClear={handleHistoryClear} />
         </div>
       </div>
 
@@ -297,6 +317,7 @@ export default function App() {
             <h2 style={{ fontSize: 18, marginBottom: 12, color: '#333' }}>JSON Input</h2>
             <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
               <button
+                type="button"
                 onClick={handleFormat}
                 style={{
                   padding: '6px 12px',
@@ -310,6 +331,7 @@ export default function App() {
                 Format
               </button>
               <button
+                type="button"
                 onClick={handleMinify}
                 style={{
                   padding: '6px 12px',
@@ -340,26 +362,27 @@ export default function App() {
               placeholder="Paste JSON here..."
             />
             {parseResult.error && (
-              <div style={{ color: '#d32f2f', marginTop: 8, fontSize: 13 }}>
-                ⚠️ {parseResult.error}
-              </div>
+              <div style={{ color: '#d32f2f', marginTop: 8, fontSize: 13 }}>⚠️ {parseResult.error}</div>
             )}
             {parseResult.valid && (
               <div style={{ color: '#388e3c', marginTop: 8, fontSize: 13 }}>
                 ✓ Valid JSON ({parseResult.bytesParsed} bytes)
               </div>
             )}
+            {hostError && (
+              <div style={{ color: '#d32f2f', marginTop: 8, fontSize: 13 }}>⚠️ {hostError}</div>
+            )}
 
             {parseResult.valid && parseResult.value != null && (
               <section style={{ marginTop: 24 }}>
                 <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-                  <button onClick={() => setJsonTab('tree')} style={jsonTabStyle('tree')}>
+                  <button type="button" onClick={() => setJsonTab('tree')} style={jsonTabStyle('tree')}>
                     Tree View
                   </button>
-                  <button onClick={() => setJsonTab('formatted')} style={jsonTabStyle('formatted')}>
+                  <button type="button" onClick={() => setJsonTab('formatted')} style={jsonTabStyle('formatted')}>
                     Formatted
                   </button>
-                  <button onClick={() => setJsonTab('typescript')} style={jsonTabStyle('typescript')}>
+                  <button type="button" onClick={() => setJsonTab('typescript')} style={jsonTabStyle('typescript')}>
                     TypeScript
                   </button>
                 </div>
@@ -368,26 +391,12 @@ export default function App() {
                   <JsonTreeView value={parseResult.value as Record<string, unknown>} title="JSON Tree" />
                 )}
 
-                {jsonTab === 'formatted' && (
-                  <pre
-                    style={{
-                      background: '#fafafa',
-                      padding: 16,
-                      borderRadius: 8,
-                      border: '1px solid #e0e0e0',
-                      overflow: 'auto',
-                      maxHeight: '60vh',
-                      fontSize: 13,
-                      fontFamily: 'monospace',
-                    }}
-                  >
-                    {stringifyJSON(parseResult.value, 2)}
-                  </pre>
-                )}
+                {jsonTab === 'formatted' && <pre style={preStyle}>{stringifyJSON(parseResult.value, 2)}</pre>}
 
                 {jsonTab === 'typescript' && (
                   <div>
                     <button
+                      type="button"
                       onClick={handleConvertToTS}
                       disabled={tsGenerating}
                       style={{
@@ -402,30 +411,12 @@ export default function App() {
                     >
                       {tsGenerating ? 'Generating...' : 'Convert to TypeScript'}
                     </button>
-                    {tsResult && (
-                      <>
-                        {tsResult.valid ? (
-                          <pre
-                            style={{
-                              background: '#fafafa',
-                              padding: 16,
-                              borderRadius: 8,
-                              border: '1px solid #e0e0e0',
-                              overflow: 'auto',
-                              maxHeight: '60vh',
-                              fontSize: 13,
-                              fontFamily: 'monospace',
-                            }}
-                          >
-                            {tsResult.code}
-                          </pre>
-                        ) : (
-                          <div style={{ color: '#d32f2f', marginTop: 8, fontSize: 13 }}>
-                            ⚠️ {tsResult.error}
-                          </div>
-                        )}
-                      </>
-                    )}
+                    {tsResult &&
+                      (tsResult.valid ? (
+                        <pre style={preStyle}>{tsResult.code}</pre>
+                      ) : (
+                        <div style={{ color: '#d32f2f', marginTop: 8, fontSize: 13 }}>⚠️ {tsResult.error}</div>
+                      ))}
                   </div>
                 )}
               </section>
@@ -438,10 +429,11 @@ export default function App() {
           <section>
             <h2 style={{ fontSize: 18, marginBottom: 12, color: '#333' }}>Regex Tester</h2>
             <WebviewRegexPanel
+              // Remount when a preset/history entry changes the inputs so the panel picks them up.
+              key={`${regexPattern}\u0000${regexFlags}\u0000${regexInput}`}
               initialPattern={regexPattern}
               initialFlags={regexFlags}
               initialInput={regexInput}
-              onMatchSelect={handleRegexMatchSelect}
             />
           </section>
         )}
@@ -452,10 +444,10 @@ export default function App() {
             <h2 style={{ fontSize: 18, marginBottom: 12, color: '#333' }}>JSONPath / jq Query</h2>
             {parseResult.valid && parseResult.value != null ? (
               <WebviewJsonPathPanel
+                key={`${jsonpathMode}\u0000${jsonpathQuery}`}
                 json={parseResult.value}
                 initialQuery={jsonpathQuery}
                 initialMode={jsonpathMode}
-                onResultSelect={handleJsonpathResultSelect}
               />
             ) : (
               <div

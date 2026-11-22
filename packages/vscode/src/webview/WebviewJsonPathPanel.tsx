@@ -2,18 +2,23 @@
  * Webview-specific JsonPathPanel that routes operations through the WebviewClient.
  */
 
-import { useState, useCallback, useMemo } from 'react';
-import { type JSONPathQueryResult } from '@sentry-playground/core';
+import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
+import type { JSONPathOptions, JSONPathQueryResult } from '@sentry-playground/core';
+import ResultPanel, { type ResultItem } from '@sentry-playground/web/components/ResultPanel';
+import FilterBar from '@sentry-playground/web/components/FilterBar';
 import { webviewClient } from './client';
-import { ResultPanel, type ResultItem } from '@sentry-playground/web';
-import { FilterBar } from '@sentry-playground/web';
+
+type QueryMode = 'jsonpath' | 'jq';
 
 interface JsonPathPanelProps {
   json: unknown;
   initialQuery?: string;
-  initialMode?: 'jsonpath' | 'jq';
+  initialMode?: QueryMode;
   onResultSelect?: (result: { query: string; value: unknown; path?: string }) => void;
 }
+
+const DEBOUNCE_MS = 300;
+const QUERY_OPTIONS: JSONPathOptions = { resultType: 'all', rfc9535Paths: true, includeJqPath: true };
 
 export default function WebviewJsonPathPanel({
   json,
@@ -22,27 +27,62 @@ export default function WebviewJsonPathPanel({
   onResultSelect,
 }: JsonPathPanelProps) {
   const [query, setQuery] = useState(initialQuery);
-  const [mode, setMode] = useState<'jsonpath' | 'jq'>(initialMode);
+  const [mode, setMode] = useState<QueryMode>(initialMode);
   const [result, setResult] = useState<JSONPathQueryResult | null>(null);
-  const [debounceTimer, setDebounceTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Only the latest run may update state, so slow responses can't overwrite newer ones.
+  const runIdRef = useRef(0);
 
-  const runQuery = useCallback(
-    async (jsonValue: unknown, queryValue: string, modeValue: 'jsonpath' | 'jq') => {
-      if (!queryValue) {
-        setResult(null);
-        return;
-      }
-      try {
-        let res: JSONPathQueryResult;
-        if (modeValue === 'jq') {
-          res = await webviewClient.queryWithJq(jsonValue, queryValue, { resultType: 'all', rfc9535Paths: true, includeJqPath: true });
-        } else {
-          res = await webviewClient.queryJSONPath(jsonValue, queryValue, { resultType: 'all', rfc9535Paths: true, includeJqPath: true });
-        }
-        setResult(res);
-      } catch {
-        setResult(null);
-      }
+  const runQuery = useCallback(async (jsonValue: unknown, queryValue: string, modeValue: QueryMode) => {
+    const runId = ++runIdRef.current;
+    if (!queryValue) {
+      setResult(null);
+      setRequestError(null);
+      return;
+    }
+    try {
+      const res =
+        modeValue === 'jq'
+          ? await webviewClient.queryWithJq(jsonValue, queryValue, QUERY_OPTIONS)
+          : await webviewClient.queryJSONPath(jsonValue, queryValue, QUERY_OPTIONS);
+      if (runId !== runIdRef.current) return;
+      setResult(res);
+      setRequestError(null);
+    } catch (error) {
+      if (runId !== runIdRef.current) return;
+      setResult(null);
+      setRequestError(error instanceof Error ? error.message : String(error));
+    }
+  }, []);
+
+  const schedule = useCallback(
+    (jsonValue: unknown, queryValue: string, modeValue: QueryMode) => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        void runQuery(jsonValue, queryValue, modeValue);
+      }, DEBOUNCE_MS);
+    },
+    [runQuery],
+  );
+
+  // Re-run when the JSON document changes (and on mount for an initial query).
+  const queryRef = useRef(query);
+  const modeRef = useRef(mode);
+  queryRef.current = query;
+  modeRef.current = mode;
+  useEffect(() => {
+    if (queryRef.current) {
+      void runQuery(json, queryRef.current, modeRef.current);
+    }
+  }, [json, runQuery]);
+
+  // Clear any pending timer and ignore in-flight responses on unmount.
+  useEffect(
+    () => () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      runIdRef.current++;
     },
     [],
   );
@@ -51,26 +91,18 @@ export default function WebviewJsonPathPanel({
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const value = e.target.value;
       setQuery(value);
-      const timer = setTimeout(() => runQuery(json, value, mode), 300);
-      setDebounceTimer(timer);
+      schedule(json, value, mode);
     },
-    [json, mode, runQuery],
+    [json, mode, schedule],
   );
 
   const handleModeChange = useCallback(
-    (newMode: 'jsonpath' | 'jq') => {
+    (newMode: QueryMode) => {
       setMode(newMode);
-      const timer = setTimeout(() => runQuery(json, query, newMode), 300);
-      setDebounceTimer(timer);
+      schedule(json, query, newMode);
     },
-    [json, query, runQuery],
+    [json, query, schedule],
   );
-
-  useState(() => {
-    return () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-    };
-  });
 
   const resultItems = useMemo((): ResultItem[] => {
     if (!result || result.error) return [];
@@ -98,55 +130,33 @@ export default function WebviewJsonPathPanel({
       if (result && onResultSelect) {
         const idx = parseInt(item.id.replace('result-', ''), 10);
         if (result.fullResults && result.fullResults[idx]) {
-          onResultSelect({
-            query,
-            value: result.fullResults[idx].value,
-            path: result.fullResults[idx].path,
-          });
+          onResultSelect({ query, value: result.fullResults[idx].value, path: result.fullResults[idx].path });
         } else if (result.values[idx] !== undefined) {
-          onResultSelect({
-            query,
-            value: result.values[idx],
-          });
+          onResultSelect({ query, value: result.values[idx] });
         }
       }
     },
     [result, onResultSelect, query],
   );
 
+  const modeButtonStyle = (target: QueryMode, color: string) => ({
+    padding: '6px 12px',
+    background: mode === target ? color : '#f0f0f0',
+    color: mode === target ? '#fff' : '#333',
+    border: '1px solid #ccc',
+    borderRadius: 4,
+    cursor: 'pointer',
+    fontSize: 12,
+    fontWeight: mode === target ? 600 : 400,
+  });
+
   return (
     <div>
       <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-        <button
-          type="button"
-          onClick={() => handleModeChange('jsonpath')}
-          style={{
-            padding: '6px 12px',
-            background: mode === 'jsonpath' ? '#4caf50' : '#f0f0f0',
-            color: mode === 'jsonpath' ? '#fff' : '#333',
-            border: '1px solid #ccc',
-            borderRadius: 4,
-            cursor: 'pointer',
-            fontSize: 12,
-            fontWeight: mode === 'jsonpath' ? 600 : 400,
-          }}
-        >
+        <button type="button" onClick={() => handleModeChange('jsonpath')} style={modeButtonStyle('jsonpath', '#4caf50')}>
           JSONPath
         </button>
-        <button
-          type="button"
-          onClick={() => handleModeChange('jq')}
-          style={{
-            padding: '6px 12px',
-            background: mode === 'jq' ? '#ff9800' : '#f0f0f0',
-            color: mode === 'jq' ? '#fff' : '#333',
-            border: '1px solid #ccc',
-            borderRadius: 4,
-            cursor: 'pointer',
-            fontSize: 12,
-            fontWeight: mode === 'jq' ? 600 : 400,
-          }}
-        >
+        <button type="button" onClick={() => handleModeChange('jq')} style={modeButtonStyle('jq', '#ff9800')}>
           jq
         </button>
       </div>
@@ -167,21 +177,21 @@ export default function WebviewJsonPathPanel({
         />
       </div>
 
-      {result?.error && (
+      {(requestError || result?.error) && (
         <div style={{ padding: 12, background: '#fff3f3', border: '1px solid #ffcdd2', borderRadius: 6, color: '#d32f2f', fontSize: 13, marginBottom: 12 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>⚠️ Query Error</div>
-          <div>{result.error}</div>
+          <div>{requestError ?? result?.error}</div>
         </div>
       )}
 
-      {result?.fullResults && result.fullResults.length > 0 && (
+      {resultItems.length > 0 && (
         <div style={{ marginBottom: 12 }}>
-          <FilterBar items={resultItems} getText={item => item.value} onFilterChange={(_, q) => {}} placeholder="Filter results..." />
-          <ResultPanel title={`Results (${result.fullResults.length})`} items={resultItems} showFilter={false} onItemSelect={handleResultSelect} />
+          <FilterBar items={resultItems} getText={item => item.value} onFilterChange={() => {}} placeholder="Filter results..." />
+          <ResultPanel title={`Results (${resultItems.length})`} items={resultItems} showFilter={false} onItemSelect={handleResultSelect} />
         </div>
       )}
 
-      {result?.fullResults && result.fullResults.length === 0 && query && (
+      {result && !result.error && resultItems.length === 0 && query && (
         <div style={{ padding: 16, textAlign: 'center', color: '#888', fontSize: 13, background: '#fafafa', borderRadius: 6, border: '1px solid #e0e0e0', marginBottom: 12 }}>
           No results found
         </div>

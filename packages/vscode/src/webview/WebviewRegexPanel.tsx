@@ -3,11 +3,11 @@
  * instead of calling core functions directly.
  */
 
-import { useState, useCallback, useMemo } from 'react';
-import { type RegexResult, type RegexAnalysis, type RegexComponent } from '@sentry-playground/core';
+import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
+import type { RegexResult, RegexAnalysis } from '@sentry-playground/core';
+import ResultPanel, { type ResultItem } from '@sentry-playground/web/components/ResultPanel';
+import FilterBar from '@sentry-playground/web/components/FilterBar';
 import { webviewClient } from './client';
-import { ResultPanel, type ResultItem } from '@sentry-playground/web';
-import { FilterBar } from '@sentry-playground/web';
 
 interface RegexPanelProps {
   initialPattern?: string;
@@ -15,6 +15,8 @@ interface RegexPanelProps {
   initialInput?: string;
   onMatchSelect?: (match: { pattern: string; input: string; match: string; index: number }) => void;
 }
+
+const DEBOUNCE_MS = 300;
 
 export default function WebviewRegexPanel({
   initialPattern = '',
@@ -27,65 +29,88 @@ export default function WebviewRegexPanel({
   const [input, setInput] = useState(initialInput);
   const [result, setResult] = useState<RegexResult | null>(null);
   const [analysis, setAnalysis] = useState<RegexAnalysis | null>(null);
-  const [debounceTimer, setDebounceTimer] = useState<ReturnType<typeof setTimeout> | null>(null);
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Only the latest run may update state, so slow responses can't overwrite newer ones.
+  const runIdRef = useRef(0);
 
-  const runRegex = useCallback(
-    async (inputValue: string, patternValue: string, flagsValue: string) => {
-      if (!patternValue) {
-        setResult(null);
-        setAnalysis(null);
-        return;
-      }
-      try {
-        const res = await webviewClient.executeRegex(inputValue, patternValue, { global: true, maxSteps: 1_000_000 });
-        setResult(res);
-        const analysisResult = await webviewClient.analyzeRegex(patternValue, flagsValue);
-        setAnalysis(analysisResult);
-      } catch {
-        setResult(null);
-        setAnalysis(null);
-      }
+  const runRegex = useCallback(async (inputValue: string, patternValue: string, flagsValue: string) => {
+    const runId = ++runIdRef.current;
+    if (!patternValue) {
+      setResult(null);
+      setAnalysis(null);
+      setRequestError(null);
+      return;
+    }
+    try {
+      // maxSteps is omitted so the host applies the `sentryPlayground.regexMaxSteps` setting.
+      const [res, analysisResult] = await Promise.all([
+        webviewClient.executeRegex(inputValue, patternValue, { global: true }),
+        webviewClient.analyzeRegex(patternValue, flagsValue || undefined),
+      ]);
+      if (runId !== runIdRef.current) return;
+      setResult(res);
+      setAnalysis(analysisResult);
+      setRequestError(null);
+    } catch (error) {
+      if (runId !== runIdRef.current) return;
+      setResult(null);
+      setAnalysis(null);
+      setRequestError(error instanceof Error ? error.message : String(error));
+    }
+  }, []);
+
+  const schedule = useCallback(
+    (inputValue: string, patternValue: string, flagsValue: string) => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        void runRegex(inputValue, patternValue, flagsValue);
+      }, DEBOUNCE_MS);
     },
-    [],
+    [runRegex],
   );
+
+  // Run once for the initial values (e.g. a preset), and clear any pending timer on unmount.
+  useEffect(() => {
+    if (initialPattern) {
+      void runRegex(initialInput, initialPattern, initialFlags);
+    }
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      runIdRef.current++;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handlePatternChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const value = e.target.value;
       setPattern(value);
-      const timer = setTimeout(() => runRegex(input, value, flags), 300);
-      setDebounceTimer(timer);
+      schedule(input, value, flags);
     },
-    [input, flags, runRegex],
+    [input, flags, schedule],
   );
 
   const handleFlagsChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const value = e.target.value.toLowerCase();
       setFlags(value);
-      const timer = setTimeout(() => runRegex(input, pattern, value), 300);
-      setDebounceTimer(timer);
+      schedule(input, pattern, value);
     },
-    [input, pattern, runRegex],
+    [input, pattern, schedule],
   );
 
   const handleInputChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
       const value = e.target.value;
       setInput(value);
-      const timer = setTimeout(() => runRegex(value, pattern, flags), 300);
-      setDebounceTimer(timer);
+      schedule(value, pattern, flags);
     },
-    [pattern, flags, runRegex],
+    [pattern, flags, schedule],
   );
 
-  useState(() => {
-    return () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-    };
-  });
-
-  const matches = useMemo(() => {
+  const matches = useMemo((): ResultItem[] => {
     if (!result?.valid || !result.matches) return [];
     return result.matches.map((m, i) => ({
       id: `match-${i}`,
@@ -99,7 +124,7 @@ export default function WebviewRegexPanel({
     }));
   }, [result]);
 
-  const components = useMemo(() => {
+  const components = useMemo((): ResultItem[] => {
     if (!analysis?.explanation?.components) return [];
     return analysis.explanation.components.map((c, i) => ({
       id: `component-${i}`,
@@ -115,62 +140,60 @@ export default function WebviewRegexPanel({
         const idx = parseInt(item.id.replace('match-', ''), 10);
         const match = result.matches[idx];
         if (match) {
-          onMatchSelect({
-            pattern,
-            input,
-            match: match.value,
-            index: match.index,
-          });
+          onMatchSelect({ pattern, input, match: match.value, index: match.index });
         }
       }
     },
     [result, onMatchSelect, pattern, input],
   );
 
+  const labelStyle = { display: 'block', fontSize: 12, fontWeight: 600, color: '#333', marginBottom: 4 } as const;
+  const fieldStyle = {
+    width: '100%',
+    padding: '8px 12px',
+    border: '1px solid #ccc',
+    borderRadius: 4,
+    fontSize: 14,
+    fontFamily: 'monospace',
+    boxSizing: 'border-box',
+  } as const;
+
   return (
     <div>
       <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
         <div style={{ flex: 1 }}>
-          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#333', marginBottom: 4 }}>Pattern</label>
+          <label style={labelStyle}>Pattern</label>
           <input
             type="text"
             value={pattern}
             onChange={handlePatternChange}
             placeholder="Enter regex pattern..."
-            style={{
-              width: '100%', padding: '8px 12px', border: '1px solid #ccc', borderRadius: 4,
-              fontSize: 14, fontFamily: 'monospace', boxSizing: 'border-box',
-            }}
+            style={fieldStyle}
           />
         </div>
         <div style={{ width: 120 }}>
-          <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#333', marginBottom: 4 }}>Flags</label>
-          <input
-            type="text"
-            value={flags}
-            onChange={handleFlagsChange}
-            placeholder="gimuy"
-            style={{
-              width: '100%', padding: '8px 12px', border: '1px solid #ccc', borderRadius: 4,
-              fontSize: 14, fontFamily: 'monospace', boxSizing: 'border-box',
-            }}
-          />
+          <label style={labelStyle}>Flags</label>
+          <input type="text" value={flags} onChange={handleFlagsChange} placeholder="gimuy" style={fieldStyle} />
         </div>
       </div>
 
       <div style={{ marginBottom: 12 }}>
-        <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#333', marginBottom: 4 }}>Input</label>
+        <label style={labelStyle}>Input</label>
         <textarea
           value={input}
           onChange={handleInputChange}
           placeholder="Enter text to test against..."
           rows={4}
-          style={{
-            width: '100%', padding: '8px 12px', border: '1px solid #ccc', borderRadius: 4,
-            fontSize: 13, fontFamily: 'monospace', resize: 'vertical', boxSizing: 'border-box',
-          }}
+          style={{ ...fieldStyle, fontSize: 13, resize: 'vertical' }}
         />
       </div>
+
+      {requestError && (
+        <div style={{ padding: 12, background: '#fff3f3', border: '1px solid #ffcdd2', borderRadius: 6, color: '#d32f2f', fontSize: 13, marginBottom: 12 }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>⚠️ Request Failed</div>
+          <div>{requestError}</div>
+        </div>
+      )}
 
       {result && !result.valid && result.error && (
         <div style={{ padding: 12, background: '#fff3f3', border: '1px solid #ffcdd2', borderRadius: 6, color: '#d32f2f', fontSize: 13, marginBottom: 12 }}>
@@ -188,7 +211,7 @@ export default function WebviewRegexPanel({
 
       {result?.valid && result.matches && result.matches.length > 0 && (
         <div style={{ marginBottom: 12 }}>
-          <FilterBar items={matches} getText={item => item.value} onFilterChange={(_, q) => {}} placeholder="Filter matches..." />
+          <FilterBar items={matches} getText={item => item.value} onFilterChange={() => {}} placeholder="Filter matches..." />
           <ResultPanel title={`Matches (${result.matches.length})`} items={matches} showFilter={false} onItemSelect={handleMatchSelect} />
         </div>
       )}
@@ -204,7 +227,7 @@ export default function WebviewRegexPanel({
           <div style={{ padding: '8px 12px', background: '#f0f0f0', borderBottom: '1px solid #e0e0e0', fontSize: 12, color: '#333' }}>
             <strong>Explanation:</strong> {analysis.explanation.description}
           </div>
-          <FilterBar items={components} getText={item => item.value} onFilterChange={(_, q) => {}} placeholder="Filter components..." />
+          <FilterBar items={components} getText={item => item.value} onFilterChange={() => {}} placeholder="Filter components..." />
           <ResultPanel title="Components" items={components} showFilter={false} />
         </div>
       )}

@@ -1,15 +1,16 @@
 import * as vscode from 'vscode';
 import * as fs from 'node:fs';
-import * as path from 'node:path';
 import {
 	BRIDGE_COMMANDS,
 	BRIDGE_REQUEST_TYPES,
 	formatRegexAnalysis,
 	handleBridgeRequest,
+	isBridgeRequestType,
 	runBridgeCommand,
-	type BridgeRequestType,
 	type BridgeSettings,
 } from './bridge';
+import { HOST_SHOW_VIEW, type HostMessage, type WebviewView } from './protocol';
+import { createNonce, escapeHtml, getWebviewHtml } from './webviewHtml';
 
 const CONFIG_SECTION = 'sentryPlayground';
 
@@ -57,12 +58,13 @@ export function activate(context: vscode.ExtensionContext) {
 
 	// ── Playground panels ───────────────────────────────────────────────────
 	const openPanel = (spec: PanelSpec) => {
-		let panel = panels.get(spec.viewType);
-		if (!panel) {
-			panel = new PlaygroundPanel(context.extensionUri, spec, () => panels.delete(spec.viewType));
-			panels.set(spec.viewType, panel);
+		const existing = panels.get(spec.viewType);
+		if (existing) {
+			existing.show();
+			return;
 		}
-		panel.show();
+		const panel = new PlaygroundPanel(context.extensionUri, spec, () => panels.delete(spec.viewType));
+		panels.set(spec.viewType, panel);
 	};
 
 	context.subscriptions.push(
@@ -157,32 +159,36 @@ export function deactivate() {
 interface PanelSpec {
 	viewType: string;
 	title: string;
-	/** Request types this panel may send to the bridge. */
-	allowed: readonly BridgeRequestType[];
+	/** View the embedded app shows when this panel opens or is re-revealed. */
+	view: WebviewView;
 }
 
 const REGEX_PANEL: PanelSpec = {
 	viewType: 'sentry-playground-regex',
 	title: 'Regex Playground',
-	allowed: ['regex-execute', 'regex-analyze'],
+	view: 'regex',
 };
 
 const JSONPATH_PANEL: PanelSpec = {
 	viewType: 'sentry-playground-jsonpath',
 	title: 'JSONPath Playground',
-	allowed: ['jsonpath-query', 'jq-query', 'json-parse', 'json-stringify'],
+	view: 'jsonpath',
 };
 
 const TS_PANEL: PanelSpec = {
 	viewType: 'sentry-playground-typescript',
 	title: 'TypeScript Converter',
-	allowed: ['ts-convert', 'json-parse'],
+	view: 'typescript',
 };
 
+/** Location of the Vite-built webview bundle (see vite.config.ts). */
+const WEBVIEW_SCRIPT = ['dist', 'webview', 'index.js'] as const;
+
 /**
- * A webview panel whose messages are routed through the bridge. Each incoming
- * message `{ id, type, ... }` is answered with `{ id, type, success, data | error }`.
- * The webview UI itself is embedded in step 12.
+ * A webview panel that embeds the playground UI (built from src/webview with
+ * components from `packages/web`). Each request `{ id, type, ... }` the UI
+ * sends is run through the bridge and answered with
+ * `{ id, type, success, data | error }`.
  */
 class PlaygroundPanel {
 	private readonly _panel: vscode.WebviewPanel;
@@ -214,8 +220,11 @@ class PlaygroundPanel {
 		);
 	}
 
+	/** Reveals the panel and switches the embedded app back to this panel's view. */
 	public show() {
 		this._panel.reveal(vscode.ViewColumn.One);
+		const message: HostMessage = { type: HOST_SHOW_VIEW, view: this._spec.view };
+		void this._panel.webview.postMessage(message);
 	}
 
 	public dispose() {
@@ -231,44 +240,35 @@ class PlaygroundPanel {
 	}
 
 	private async _handleMessage(message: unknown) {
-		const type =
-			typeof message === 'object' && message !== null
-				? (message as { type?: unknown }).type
-				: undefined;
+		if (typeof message !== 'object' || message === null) {
+			return;
+		}
+		const { id, type } = message as { id?: unknown; type?: unknown };
+		// Requests carry an id so the UI can match the response; anything else
+		// that is not a bridge request type is not for us.
+		if (id === undefined && !isBridgeRequestType(type)) {
+			return;
+		}
 
-		const response =
-			typeof type === 'string' && !(this._spec.allowed as readonly string[]).includes(type)
-				? {
-						id: (message as { id?: number | string }).id,
-						type,
-						success: false,
-						error: `Message type "${type}" is not supported by ${this._spec.title}.`,
-					}
-				: await handleBridgeRequest(message, getSettings());
-
+		const response = await handleBridgeRequest(message, getSettings());
 		if (!this._disposed) {
 			await this._panel.webview.postMessage(response);
 		}
 	}
 
 	private _getHtmlForWebview(webview: vscode.Webview): string {
-		// The webview HTML is built by Vite into dist/webview/src/webview/index.html.
-		// We read it at runtime so the CSP and script references are correct.
-		const htmlPath = path.join(this._extensionUri.fsPath, 'dist', 'webview', 'src', 'webview', 'index.html');
-		let html = fs.readFileSync(htmlPath, 'utf-8');
+		const scriptPath = vscode.Uri.joinPath(this._extensionUri, ...WEBVIEW_SCRIPT);
+		if (!fs.existsSync(scriptPath.fsPath)) {
+			return `<!DOCTYPE html><html lang="en"><body><p>The Sentry Playground webview has not been built.
+Run <code>npm run build:webview</code> in packages/vscode.</p><p>Missing: ${escapeHtml(scriptPath.fsPath)}</p></body></html>`;
+		}
 
-		// Replace the script src with the webview URI
-		const scriptUri = webview.asWebviewUri(
-			vscode.Uri.joinPath(this._extensionUri, 'dist', 'webview', 'index.js'),
-		);
-		html = html.replace(/src="\/index\.js"/, `src="${scriptUri}"`);
-
-		// Update CSP to allow the webview resources
-		html = html.replace(
-			/content="[^"]*"/,
-			`content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource}; img-src ${webview.cspSource} data:;"`,
-		);
-
-		return html;
+		return getWebviewHtml({
+			scriptUri: webview.asWebviewUri(scriptPath).toString(),
+			cspSource: webview.cspSource,
+			nonce: createNonce(),
+			view: this._spec.view,
+			title: this._spec.title,
+		});
 	}
 }

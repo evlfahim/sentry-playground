@@ -39,4 +39,4 @@ Monorepo structure with `core` and `web` packages. `core` exports pure functions
 - [x] 13. Verify the VS Code extension builds successfully with tsc and npm run build, and confirm that the core library is correctly bundled or resolved for CommonJS consumption.
 - [x] 14. Embed `web` UI as a webview in VS Code extension; implement message passing between webview and extension.
 - [x] 15. Add integration tests for VS Code extension commands and verify JSONPath compliance against test suite.
-- [ ] 16. Write comprehensive README with run instructions, architecture diagram, and step-by-step guide to convert to a standalone VS Code plugin.
+- [x] 16. Write comprehensive README with run instructions, architecture diagram, and step-by-step guide to convert to a standalone VS Code plugin.

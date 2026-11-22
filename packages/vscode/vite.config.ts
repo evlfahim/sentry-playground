@@ -1,16 +1,16 @@
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import * as path from 'node:path';
 
-const __dirname = fileURLToPath(new URL('.', import.meta.url));
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      '@sentry-playground/core': fileURLToPath(new URL('../../core/src/index.ts', import.meta.url)),
-      '@sentry-playground/web': fileURLToPath(new URL('../../web/src/index.ts', import.meta.url)),
+      '@sentry-playground/core': path.resolve(__dirname, '../core/src/index.ts'),
+      '@sentry-playground/web': path.resolve(__dirname, '../web/src/index.ts'),
     },
   },
   build: {
@@ -22,6 +22,7 @@ export default defineConfig({
         entryFileNames: '[name].js',
         chunkFileNames: '[name]-[hash].js',
         assetFileNames: '[name][extname]',
+        dir: path.resolve(__dirname, 'dist', 'webview'),
       },
     },
     commonjsOptions: {

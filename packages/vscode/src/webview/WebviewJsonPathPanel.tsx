@@ -4,9 +4,9 @@
 
 import { useState, useCallback, useMemo } from 'react';
 import { type JSONPathQueryResult } from '@sentry-playground/core';
-import { webviewClient } from '../client';
-import ResultPanel, { type ResultItem } from '@sentry-playground/web';
-import FilterBar from '@sentry-playground/web';
+import { webviewClient } from './client';
+import { ResultPanel, type ResultItem } from '@sentry-playground/web';
+import { FilterBar } from '@sentry-playground/web';
 
 interface JsonPathPanelProps {
   json: unknown;

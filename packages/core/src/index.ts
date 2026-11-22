@@ -32,6 +32,7 @@ export {
 
 export {
   convertToTypeScript,
+  buildSchema,
   type TSConversionResult,
   type TSConversionOptions,
 } from './typescript/convert.js';

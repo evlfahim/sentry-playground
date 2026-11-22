@@ -252,16 +252,16 @@ class PlaygroundPanel {
 	}
 
 	private _getHtmlForWebview(webview: vscode.Webview): string {
-		// The webview HTML is built by Vite into dist/webview/index.html.
+		// The webview HTML is built by Vite into dist/webview/src/webview/index.html.
 		// We read it at runtime so the CSP and script references are correct.
-		const htmlPath = path.join(this._extensionUri.fsPath, 'dist', 'webview', 'index.html');
+		const htmlPath = path.join(this._extensionUri.fsPath, 'dist', 'webview', 'src', 'webview', 'index.html');
 		let html = fs.readFileSync(htmlPath, 'utf-8');
 
 		// Replace the script src with the webview URI
 		const scriptUri = webview.asWebviewUri(
-			vscode.Uri.joinPath(this._extensionUri, 'dist', 'webview', 'main.js'),
+			vscode.Uri.joinPath(this._extensionUri, 'dist', 'webview', 'index.js'),
 		);
-		html = html.replace(/src="\.\/main\.tsx"/, `src="${scriptUri}"`);
+		html = html.replace(/src="\/index\.js"/, `src="${scriptUri}"`);
 
 		// Update CSP to allow the webview resources
 		html = html.replace(

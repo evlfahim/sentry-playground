@@ -1,4 +1,6 @@
 import * as vscode from 'vscode';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
 	BRIDGE_COMMANDS,
 	BRIDGE_REQUEST_TYPES,
@@ -249,23 +251,24 @@ class PlaygroundPanel {
 		}
 	}
 
-	private _getHtmlForWebview(webview: vscode.Webview) {
+	private _getHtmlForWebview(webview: vscode.Webview): string {
+		// The webview HTML is built by Vite into dist/webview/index.html.
+		// We read it at runtime so the CSP and script references are correct.
+		const htmlPath = path.join(this._extensionUri.fsPath, 'dist', 'webview', 'index.html');
+		let html = fs.readFileSync(htmlPath, 'utf-8');
+
+		// Replace the script src with the webview URI
 		const scriptUri = webview.asWebviewUri(
-			vscode.Uri.joinPath(this._extensionUri, 'dist', 'webview.js'),
+			vscode.Uri.joinPath(this._extensionUri, 'dist', 'webview', 'main.js'),
+		);
+		html = html.replace(/src="\.\/main\.tsx"/, `src="${scriptUri}"`);
+
+		// Update CSP to allow the webview resources
+		html = html.replace(
+			/content="[^"]*"/,
+			`content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource}; img-src ${webview.cspSource} data:;"`,
 		);
 
-		return `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src ${webview.cspSource};">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>${this._spec.title}</title>
-</head>
-<body>
-    <div id="root"></div>
-    <script src="${scriptUri}"></script>
-</body>
-</html>`;
+		return html;
 	}
 }
